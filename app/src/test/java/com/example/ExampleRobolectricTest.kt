@@ -1,0 +1,58 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.BillingCdrClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    @Test
+    fun `app name matches Dial Sip`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("Dial Sip", context.getString(R.string.app_name))
+    }
+
+    @Test
+    fun `BillingCdrClient parses live balance JSON and plain text responses`() {
+        val jsonRes = BillingCdrClient.parseBalanceResponse(
+            """{"data":{"balance":"142.50","currency":"BDT"}}"""
+        )
+        assertNotNull(jsonRes)
+        assertEquals("142.50", jsonRes!!.first)
+        assertEquals("BDT", jsonRes.second)
+
+        val plainRes = BillingCdrClient.parseBalanceResponse("USD 19.75")
+        assertNotNull(plainRes)
+        assertEquals("19.75", plainRes!!.first)
+        assertEquals("USD", plainRes.second)
+    }
+
+    @Test
+    fun `BillingCdrClient parses remote CDR JSON array`() {
+        val raw = """
+            {"cdrs":[{"call_id":"abc123","src":"1001","dst":"01700000000","duration":75,"billsec":62,"disposition":"ANSWERED","codec":"PCMU","cost":"1.20","calldate":"2026-12-26 10:00:00"}]}
+        """.trimIndent()
+        val records = BillingCdrClient.parseCdrJson(raw, localUser = "1001")
+        assertEquals(1, records.size)
+        assertEquals("1001", records[0].source)
+        assertEquals("01700000000", records[0].destination)
+        assertEquals(62, records[0].billSec)
+        assertEquals("ANSWERED", records[0].disposition)
+        assertEquals("OUTGOING", records[0].direction)
+        assertEquals("1.20", records[0].costText)
+    }
+
+    @Test
+    fun `BillingCdrClient estimates talk time from balance and rate`() {
+        val est = BillingCdrClient.estimateTalkTime("19.57", 0.30)
+        assertEquals("≈ 65 min 14 sec", est)
+    }
+}

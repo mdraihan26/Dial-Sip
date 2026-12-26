@@ -1,0 +1,259 @@
+package com.example
+
+import android.app.Application
+import android.content.Intent
+import androidx.room.Room
+import com.example.data.AppPreferences
+import com.example.data.CallLogEntity
+import com.example.data.DialSipDatabase
+import com.example.data.DialSipRepository
+import com.example.data.PreferencesRepository
+import com.example.data.SecureCredentialStore
+import com.example.service.CallAudioController
+import com.example.service.CallNotificationHelper
+import com.example.service.NetworkAndSimMonitor
+import com.example.service.SipForegroundService
+import com.example.sip.AudioRoute
+import com.example.sip.CallEvent
+import com.example.sip.SipAccountConfig
+import com.example.sip.SipCallState
+import com.example.sip.SipEngine
+import com.example.sip.SipLogger
+import com.example.telecom.DialSipConnectionService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+class DialSipApp : Application() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    lateinit var database: DialSipDatabase
+        private set
+    lateinit var repository: DialSipRepository
+        private set
+    lateinit var credentialStore: SecureCredentialStore
+        private set
+    lateinit var preferencesRepository: PreferencesRepository
+        private set
+    lateinit var audioController: CallAudioController
+        private set
+    lateinit var networkMonitor: NetworkAndSimMonitor
+        private set
+    lateinit var sipEngine: SipEngine
+        private set
+
+    @Volatile
+    private var cachedBlockedNumbers: Set<String> = emptySet()
+    @Volatile
+    private var cachedSpamNumbers: Set<String> = emptySet()
+    @Volatile
+    private var cachedContactNames: Map<String, String> = emptyMap()
+    @Volatile
+    private var cachedPrefs: AppPreferences = AppPreferences()
+
+    private val _accountConfig = MutableStateFlow(SipAccountConfig())
+    val accountConfig: StateFlow<SipAccountConfig> = _accountConfig.asStateFlow()
+
+    override fun onCreate() {
+        super.onCreate()
+        CallNotificationHelper.createChannels(this)
+        DialSipConnectionService.registerPhoneAccount(this)
+
+        database = Room.databaseBuilder(
+            applicationContext,
+            DialSipDatabase::class.java,
+            "dial_sip.db"
+        ).build()
+
+        repository = DialSipRepository(
+            callLogDao = database.callLogDao(),
+            contactDao = database.contactDao(),
+            blockSpamDao = database.blockSpamDao()
+        )
+        credentialStore = SecureCredentialStore(this)
+        preferencesRepository = PreferencesRepository(this)
+        audioController = CallAudioController(this)
+
+        sipEngine = SipEngine(
+            isBlockedCheck = { num -> cachedBlockedNumbers.contains(DialSipRepository.normalizeNumber(num)) },
+            isSpamCheck = { num ->
+                cachedPrefs.spamWarningEnabled && cachedSpamNumbers.contains(DialSipRepository.normalizeNumber(num))
+            },
+            resolveContactName = { num -> cachedContactNames[DialSipRepository.normalizeNumber(num)] }
+        )
+
+        networkMonitor = NetworkAndSimMonitor(this) { tier, changed ->
+            sipEngine.updateNetworkTier(tier, changed)
+        }
+        networkMonitor.start()
+
+        val loaded = credentialStore.loadAccount()
+        _accountConfig.value = loaded
+
+        observeCaches()
+        observeCallEvents()
+
+        if (loaded.isConfigured) {
+            ensureSipRegisteredIfConfigured()
+        } else {
+            SipLogger.info("APP", "Dial Sip initialized — awaiting amarip.net SIP account setup")
+        }
+    }
+
+    private fun observeCaches() {
+        appScope.launch {
+            repository.blockedNumbers.collect { list ->
+                cachedBlockedNumbers = list.map { DialSipRepository.normalizeNumber(it.number) }.toSet()
+                cachedSpamNumbers = list.filter { it.reason.equals("Spam", ignoreCase = true) }
+                    .map { DialSipRepository.normalizeNumber(it.number) }.toSet()
+            }
+        }
+        appScope.launch {
+            repository.contacts.collect { list ->
+                cachedContactNames = list.associate { DialSipRepository.normalizeNumber(it.number) to it.name }
+            }
+        }
+        appScope.launch {
+            preferencesRepository.preferences.collect { prefs ->
+                cachedPrefs = prefs
+            }
+        }
+    }
+
+    private fun observeCallEvents() {
+        appScope.launch {
+            sipEngine.events.collect { event ->
+                when (event) {
+                    is CallEvent.IncomingCall -> {
+                        audioController.startRinging(cachedPrefs.customRingtoneUri, cachedPrefs.vibrateOnRing)
+                        CallNotificationHelper.showIncomingCallNotification(this@DialSipApp, event.session)
+                        launchCallActivity()
+                    }
+                    is CallEvent.CallWaiting -> {
+                        SipLogger.info("CALL", "Call waiting from ${event.session.remoteNumber}")
+                    }
+                    is CallEvent.CallStateChanged -> {
+                        when (event.session.state) {
+                            SipCallState.DIALING, SipCallState.OUTGOING_RINGING -> {
+                                audioController.enterInCallMode(
+                                    proximityEnabled = cachedPrefs.proximityScreenOff,
+                                    autoSpeaker = cachedPrefs.autoSpeakerWhenHorizontal
+                                )
+                                CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
+                            }
+                            SipCallState.CONNECTING, SipCallState.ACTIVE -> {
+                                audioController.enterInCallMode(
+                                    proximityEnabled = cachedPrefs.proximityScreenOff,
+                                    autoSpeaker = cachedPrefs.autoSpeakerWhenHorizontal
+                                )
+                                CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
+                            }
+                            SipCallState.ON_HOLD -> {
+                                CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
+                            }
+                            SipCallState.ENDED, SipCallState.IDLE -> {
+                                audioController.exitInCallMode()
+                                CallNotificationHelper.cancelCallNotification(this@DialSipApp)
+                            }
+                            else -> Unit
+                        }
+                    }
+                    is CallEvent.CallEnded -> {
+                        audioController.exitInCallMode()
+                        CallNotificationHelper.cancelCallNotification(this@DialSipApp)
+                        repository.logCall(
+                            CallLogEntity(
+                                callId = event.session.callId,
+                                number = event.session.remoteNumber,
+                                displayName = event.session.remoteDisplayName,
+                                direction = event.outcome,
+                                timestampMs = event.session.startedAtMs,
+                                durationSec = event.durationSec,
+                                codec = event.session.activeCodec,
+                                isSpam = event.session.isSpamFlagged,
+                                endReason = event.reason,
+                                recordingPath = event.session.recordingPath
+                            )
+                        )
+                        if (event.outcome == "MISSED") {
+                            CallNotificationHelper.showMissedCallNotification(
+                                context = this@DialSipApp,
+                                name = event.session.remoteDisplayName,
+                                number = event.session.remoteNumber
+                            )
+                        }
+                    }
+                    is CallEvent.ToastMessage -> {
+                        SipLogger.info("EVENT", event.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun saveAccountAndConnect(config: SipAccountConfig) {
+        credentialStore.saveAccount(config)
+        _accountConfig.value = config
+        if (config.isConfigured) {
+            if (cachedPrefs.backgroundServiceEnabled) {
+                SipForegroundService.start(this)
+            }
+            sipEngine.applyAccountAndRegister(config, forceReconnect = true)
+        } else {
+            sipEngine.applyAccountAndRegister(config, forceReconnect = true)
+        }
+    }
+
+    fun updateAccountConfigInMemory(config: SipAccountConfig) {
+        _accountConfig.value = config
+    }
+
+    fun clearAccount() {
+        credentialStore.clearAccount()
+        val empty = SipAccountConfig()
+        _accountConfig.value = empty
+        SipForegroundService.stop(this)
+        sipEngine.unregisterAndDisconnect()
+    }
+
+    fun ensureSipRegisteredIfConfigured(forceReconnect: Boolean = false) {
+        val cfg = _accountConfig.value
+        if (cfg.isConfigured) {
+            sipEngine.applyAccountAndRegister(cfg, forceReconnect = forceReconnect)
+        }
+    }
+
+    fun placeCall(destination: String): Result<Unit> {
+        val result = sipEngine.placeCall(destination)
+        if (result.isSuccess) {
+            launchCallActivity()
+        }
+        return result
+    }
+
+    fun setAudioRoute(route: AudioRoute) {
+        audioController.setAudioRoute(route)
+        sipEngine.setAudioRoute(route)
+    }
+
+    fun toggleCallRecording() {
+        val call = sipEngine.activeCall.value ?: return
+        val dir = File(filesDir, "recordings")
+        val file = File(dir, "dialsip_${call.remoteNumber.replace(Regex("[^0-9a-zA-Z]"), "_")}_${System.currentTimeMillis()}.wav")
+        sipEngine.toggleRecording(file)
+    }
+
+    private fun launchCallActivity() {
+        runCatching {
+            val intent = Intent(this, CallActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            startActivity(intent)
+        }
+    }
+}

@@ -1,0 +1,118 @@
+package com.example
+
+import com.example.sip.G711Codec
+import com.example.sip.SdpHelper
+import com.example.sip.SipCodec
+import com.example.sip.SipDigestAuth
+import com.example.sip.SipErrorMapper
+import com.example.sip.SipLogger
+import com.example.sip.SipMessage
+import com.example.sip.T9Search
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SipCoreTest {
+
+    @Test
+    fun `parse SIP 401 response with compact headers and Digest challenge`() {
+        val raw = buildString {
+            append("SIP/2.0 401 Unauthorized\r\n")
+            append("v: SIP/2.0/UDP 10.0.0.2:5060;branch=z9hG4bKabc\r\n")
+            append("f: <sip:1001@amarip.net>;tag=tag1\r\n")
+            append("t: <sip:1001@amarip.net>;tag=srv9\r\n")
+            append("i: callid-123@10.0.0.2\r\n")
+            append("CSeq: 2 REGISTER\r\n")
+            append("WWW-Authenticate: Digest realm=\"amarip.net\", nonce=\"xyz789\", qop=\"auth\", algorithm=MD5\r\n")
+            append("l: 0\r\n\r\n")
+        }
+        val msg = SipMessage.parse(raw)
+        assertNotNull(msg)
+        assertTrue(msg!!.isResponse)
+        assertEquals(401, msg.statusCode)
+        assertEquals("callid-123@10.0.0.2", msg.callId)
+        assertEquals("REGISTER", msg.cSeqMethod)
+        assertEquals("srv9", SipMessage.extractTag(msg.to))
+
+        val challenge = SipDigestAuth.parseChallenge(msg)
+        assertNotNull(challenge)
+        assertEquals("amarip.net", challenge!!.realm)
+        val (hdrName, hdrVal) = SipDigestAuth.buildAuthorizationHeader(
+            challenge = challenge,
+            username = "1001",
+            password = "secret-password",
+            method = "REGISTER",
+            uri = "sip:amarip.net",
+            ncValue = 1,
+            cnonceValue = "abcdef"
+        )
+        assertEquals("Authorization", hdrName)
+        assertTrue(hdrVal.contains("qop=auth"))
+        assertTrue(hdrVal.contains("nc=00000001"))
+        assertFalse(hdrVal.contains("secret-password"))
+    }
+
+    @Test
+    fun `SDP builder and parser negotiate G711 codec and hold direction`() {
+        val sdp = SdpHelper.buildAudioSdp(
+            localIp = "192.168.1.10",
+            localRtpPort = 40000,
+            codecs = listOf(SipCodec.PCMA, SipCodec.PCMU),
+            hold = true
+        )
+        val media = SdpHelper.parseRemoteMedia(sdp)
+        assertNotNull(media)
+        assertEquals("192.168.1.10", media!!.host)
+        assertEquals(40000, media.port)
+        assertEquals("sendonly", media.direction)
+        assertEquals(101, media.dtmfPt)
+
+        val chosen = SdpHelper.chooseNegotiatedCodec(media, listOf(SipCodec.PCMA, SipCodec.PCMU))
+        assertEquals(SipCodec.PCMA, chosen)
+    }
+
+    @Test
+    fun `G711 codec preserves waveform polarity and clamps conference mix`() {
+        val input = shortArrayOf(0, 1000, -1000, 8000, -8000)
+        val muEncoded = G711Codec.encodeMuLaw(input)
+        val muDecoded = G711Codec.decodeMuLaw(muEncoded)
+        assertEquals(input.size, muDecoded.size)
+        assertTrue(muDecoded[3] > 7000)
+        assertTrue(muDecoded[4] < -7000)
+
+        val aEncoded = G711Codec.encodeALaw(input)
+        val aDecoded = G711Codec.decodeALaw(aEncoded)
+        assertTrue(aDecoded[3] > 7000)
+        assertTrue(aDecoded[4] < -7000)
+
+        val mixed = G711Codec.mixPcm(shortArrayOf(30000), shortArrayOf(10000))
+        assertEquals(Short.MAX_VALUE, mixed[0])
+    }
+
+    @Test
+    fun `T9 search matches contact name digits and phone numbers`() {
+        assertTrue(T9Search.matches("724", "Raihan", "1002"))
+        assertTrue(T9Search.matches("1002", "Raihan", "1002"))
+        assertTrue(T9Search.matches("amar", "Amarip Support", "555"))
+        assertFalse(T9Search.matches("999", "Raihan", "1002"))
+    }
+
+    @Test
+    fun `SipLogger redacts passwords and authorization headers`() {
+        val raw = "Authorization: Digest username=\"1001\", response=\"abc123\", password=mysecret"
+        val redacted = SipLogger.redact(raw)
+        assertFalse(redacted.contains("abc123"))
+        assertFalse(redacted.contains("mysecret"))
+        assertTrue(redacted.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun `SIP error mapper covers required status codes`() {
+        assertTrue(SipErrorMapper.describeStatusCode(408).contains("Timeout"))
+        assertTrue(SipErrorMapper.describeStatusCode(480).contains("Unavailable"))
+        assertTrue(SipErrorMapper.describeStatusCode(486).contains("Busy"))
+        assertTrue(SipErrorMapper.describeStatusCode(503).contains("Service Unavailable"))
+    }
+}

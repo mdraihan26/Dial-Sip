@@ -1,0 +1,6 @@
+{
+  "name": "Dial Sip",
+  "description": "A Google Phone-inspired native Android SIP calling app for amarip.net with real RFC 3261 signaling, G.711 RTP audio, background registration, Telecom integration, and smart call management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
