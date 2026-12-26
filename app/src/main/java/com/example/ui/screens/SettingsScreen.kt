@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.AppPreferences
 import com.example.sip.NetworkTier
 import com.example.sip.RegistrationPhase
@@ -54,6 +56,7 @@ fun SettingsScreen(
     preferences: AppPreferences,
     blockedCount: Int,
     onOpenSubScreen: (SubScreen) -> Unit,
+    onCheckForUpdates: () -> Unit,
     contentPadding: PaddingValues
 ) {
     LazyColumn(
@@ -214,6 +217,15 @@ fun SettingsScreen(
                 subtitle = "${networkTier.label} • Live redacted SIP signaling log",
                 tag = "settings_diagnostics",
                 onClick = { onOpenSubScreen(SubScreen.Diagnostics) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.SystemUpdate,
+                title = "App Updates",
+                subtitle = "Current version v${BuildConfig.VERSION_NAME} • Tap to check GitHub Releases",
+                tag = "settings_check_updates",
+                onClick = onCheckForUpdates
             )
         }
     }

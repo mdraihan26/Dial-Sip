@@ -21,6 +21,12 @@
     <string name="channel_ongoing_call_desc">Controls and timer for ongoing SIP voice calls</string>
     <string name="channel_missed_call_name">Missed Calls</string>
     <string name="channel_missed_call_desc">Instant notifications when a SIP call is missed</string>
+    <string name="channel_app_updates_name">App Updates</string>
+    <string name="channel_app_updates_desc">Notifications when a new mandatory version of Dial Sip is released</string>
+    <string name="update_dialog_title">Update Required</string>
+    <string name="update_dialog_body">A newer version of Dial Sip is available. Please update now to continue using the app, or quit if you prefer not to update.</string>
+    <string name="update_action_now">Update Now</string>
+    <string name="update_action_quit">Quit App</string>
     <string name="action_answer">Answer</string>
     <string name="action_decline">Decline</string>
     <string name="action_hangup">Hang up</string>

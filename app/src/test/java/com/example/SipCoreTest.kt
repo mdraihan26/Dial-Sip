@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.AppUpdateChecker
 import com.example.sip.G711Codec
 import com.example.sip.SdpHelper
 import com.example.sip.SipCodec
@@ -114,5 +115,15 @@ class SipCoreTest {
         assertTrue(SipErrorMapper.describeStatusCode(480).contains("Unavailable"))
         assertTrue(SipErrorMapper.describeStatusCode(486).contains("Busy"))
         assertTrue(SipErrorMapper.describeStatusCode(503).contains("Service Unavailable"))
+    }
+
+    @Test
+    fun `AppUpdateChecker compares semantic versions accurately`() {
+        assertTrue(AppUpdateChecker.isNewerVersion("1.1", "1.1.2"))
+        assertTrue(AppUpdateChecker.isNewerVersion("v1.1.2", "v1.1.10"))
+        assertTrue(AppUpdateChecker.isNewerVersion("1.9.9", "2.0"))
+        assertFalse(AppUpdateChecker.isNewerVersion("1.1", "1.1"))
+        assertFalse(AppUpdateChecker.isNewerVersion("1.1.0", "1.1"))
+        assertFalse(AppUpdateChecker.isNewerVersion("1.2", "1.1.9"))
     }
 }

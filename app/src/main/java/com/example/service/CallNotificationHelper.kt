@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Person
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.example.CallActivity
@@ -21,11 +22,14 @@ object CallNotificationHelper {
     const val CHANNEL_INCOMING_CALL = "dial_sip_incoming_call"
     const val CHANNEL_ONGOING_CALL = "dial_sip_ongoing_call"
     const val CHANNEL_MISSED_CALL = "dial_sip_missed_call"
+    const val CHANNEL_APP_UPDATES = "dial_sip_app_updates"
 
     const val NOTIF_ID_SERVICE = 1001
     const val NOTIF_ID_CALL = 2001
+    const val NOTIF_ID_UPDATE = 4001
     private var missedCallCounter = 3000
     private var lastIncomingNotifiedCallId: String? = null
+    private var lastUpdateNotifiedVersion: String? = null
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -64,8 +68,16 @@ object CallNotificationHelper {
         ).apply {
             description = context.getString(R.string.channel_missed_call_desc)
         }
+        val updates = NotificationChannel(
+            CHANNEL_APP_UPDATES,
+            context.getString(R.string.channel_app_updates_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_app_updates_desc)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
 
-        nm.createNotificationChannels(listOf(status, incoming, ongoing, missed))
+        nm.createNotificationChannels(listOf(status, incoming, ongoing, missed, updates))
     }
 
     fun buildServiceStatusNotification(context: Context, regState: SipRegistrationState): Notification {
@@ -214,6 +226,55 @@ object CallNotificationHelper {
             .addAction(0, context.getString(R.string.action_callback), callbackPending)
             .build()
         nm.notify(missedCallCounter++, notif)
+    }
+
+    fun showUpdateAvailableNotification(
+        context: Context,
+        latestVersion: String,
+        downloadUrl: String
+    ) {
+        if (lastUpdateNotifiedVersion == latestVersion) return
+        lastUpdateNotifiedVersion = latestVersion
+
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val openApp = PendingIntent.getActivity(
+            context,
+            50,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val downloadIntent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val updatePending = PendingIntent.getActivity(
+            context,
+            51,
+            downloadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(context, CHANNEL_APP_UPDATES)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Update required: Dial Sip v$latestVersion")
+            .setContentText("Tap to update to the latest release to continue using Dial Sip.")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("Dial Sip v$latestVersion is available. Please update now to continue using the app.")
+            )
+            .setContentIntent(openApp)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setOngoing(true)
+            .addAction(0, context.getString(R.string.update_action_now), updatePending)
+            .build()
+
+        runCatching { nm.notify(NOTIF_ID_UPDATE, notif) }
+    }
+
+    fun cancelUpdateNotification(context: Context) {
+        lastUpdateNotifiedVersion = null
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm?.cancel(NOTIF_ID_UPDATE)
     }
 
     private fun actionPendingIntent(context: Context, action: String, reqCode: Int): PendingIntent {

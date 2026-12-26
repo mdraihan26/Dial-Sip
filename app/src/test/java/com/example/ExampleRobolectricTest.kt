@@ -2,9 +2,12 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateState
 import com.example.data.BillingCdrClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -54,5 +57,37 @@ class ExampleRobolectricTest {
     fun `BillingCdrClient estimates talk time from balance and rate`() {
         val est = BillingCdrClient.estimateTalkTime("19.57", 0.30)
         assertEquals("≈ 65 min 14 sec", est)
+    }
+
+    @Test
+    fun `AppUpdateChecker parses GitHub Release JSON and selects APK asset`() {
+        val json = """
+            {
+              "tag_name": "v1.2.0",
+              "name": "Dial Sip v1.2.0",
+              "body": "Bug fixes and faster reconnect.",
+              "draft": false,
+              "html_url": "https://github.com/mdraihan26/Dial-Sip/releases/tag/v1.2.0",
+              "assets": [
+                {
+                  "name": "DialSip-v1.2.0.apk",
+                  "browser_download_url": "https://github.com/mdraihan26/Dial-Sip/releases/download/v1.2.0/DialSip-v1.2.0.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val newer = AppUpdateChecker.parseLatestReleaseJson(json, currentVersion = "1.1")
+        assertTrue(newer is AppUpdateState.UpdateAvailable)
+        val info = (newer as AppUpdateState.UpdateAvailable).info
+        assertEquals("1.1", info.currentVersion)
+        assertEquals("1.2.0", info.latestVersion)
+        assertEquals(
+            "https://github.com/mdraihan26/Dial-Sip/releases/download/v1.2.0/DialSip-v1.2.0.apk",
+            info.downloadUrl
+        )
+
+        val same = AppUpdateChecker.parseLatestReleaseJson(json, currentVersion = "1.2.0")
+        assertTrue(same is AppUpdateState.UpToDate)
     }
 }

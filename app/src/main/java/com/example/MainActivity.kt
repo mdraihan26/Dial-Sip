@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -62,9 +63,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppUpdateState
 import com.example.ui.AppTab
 import com.example.ui.DialSipViewModel
 import com.example.ui.SubScreen
+import com.example.ui.components.ForceUpdateDialog
 import com.example.ui.components.SipStatusPill
 import com.example.ui.screens.AppearanceAndSoundScreen
 import com.example.ui.screens.AudioAndCodecsScreen
@@ -96,10 +99,23 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     onOpenActiveCall = {
                         startActivity(Intent(this, CallActivity::class.java))
+                    },
+                    onOpenUpdateUrl = { url ->
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    },
+                    onQuitApp = {
+                        finishAffinity()
                     }
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.checkForAppUpdate(silent = true, minIntervalMs = 5 * 60_000L)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -122,7 +138,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DialSipRoot(
     viewModel: DialSipViewModel,
-    onOpenActiveCall: () -> Unit
+    onOpenActiveCall: () -> Unit,
+    onOpenUpdateUrl: (String) -> Unit,
+    onQuitApp: () -> Unit
 ) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val subScreen by viewModel.subScreen.collectAsStateWithLifecycle()
@@ -144,12 +162,22 @@ private fun DialSipRoot(
     val dialInput by viewModel.dialInput.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         viewModel.snackbarMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
+    }
+
+    val forcedUpdate = (updateState as? AppUpdateState.UpdateAvailable)?.info
+    if (forcedUpdate != null) {
+        ForceUpdateDialog(
+            info = forcedUpdate,
+            onUpdateNow = { onOpenUpdateUrl(forcedUpdate.downloadUrl) },
+            onQuitApp = onQuitApp
+        )
     }
 
     // Sub-screens replace the tabbed chrome with back navigation
@@ -428,6 +456,7 @@ private fun DialSipRoot(
                             preferences = prefs,
                             blockedCount = blocked.size,
                             onOpenSubScreen = viewModel::openSubScreen,
+                            onCheckForUpdates = { viewModel.checkForAppUpdate(silent = false) },
                             contentPadding = innerPadding
                         )
                     }

@@ -6,11 +6,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.DialSipApp
 import com.example.data.AppPreferences
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateState
 import com.example.data.BillingCdrClient
 import com.example.data.BlockedNumberEntity
 import com.example.data.CallLogEntity
 import com.example.data.LocalContactEntity
 import com.example.data.SpamReportEntity
+import com.example.service.CallNotificationHelper
 import com.example.service.SimSlotInfo
 import com.example.service.SipForegroundService
 import com.example.sip.AudioRoute
@@ -128,7 +131,13 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
 
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private var lastUpdateCheckMs: Long = 0L
+
     init {
+        checkForAppUpdate(silent = true)
         // Automatic Live Balance & CDR sync loop (every 30s)
         viewModelScope.launch {
             while (true) {
@@ -149,6 +158,37 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
                     }
                     else -> Unit
                 }
+            }
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = true, minIntervalMs: Long = 0L) {
+        val now = System.currentTimeMillis()
+        if (silent && _updateState.value is AppUpdateState.UpdateAvailable) return
+        if (silent && minIntervalMs > 0L && now - lastUpdateCheckMs < minIntervalMs) return
+        if (_updateState.value is AppUpdateState.Checking) return
+        lastUpdateCheckMs = now
+
+        viewModelScope.launch {
+            if (!silent) _updateState.value = AppUpdateState.Checking
+            val result = AppUpdateChecker.checkForUpdate()
+            _updateState.value = result
+            when (result) {
+                is AppUpdateState.UpdateAvailable -> {
+                    CallNotificationHelper.showUpdateAvailableNotification(
+                        context = app,
+                        latestVersion = result.info.latestVersion,
+                        downloadUrl = result.info.downloadUrl
+                    )
+                }
+                is AppUpdateState.UpToDate -> {
+                    CallNotificationHelper.cancelUpdateNotification(app)
+                    if (!silent) _snackbarMessage.emit("Dial Sip is up to date")
+                }
+                is AppUpdateState.Error -> {
+                    if (!silent) _snackbarMessage.emit(result.message)
+                }
+                else -> Unit
             }
         }
     }
