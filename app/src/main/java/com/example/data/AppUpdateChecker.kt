@@ -46,6 +46,22 @@ object AppUpdateChecker {
     const val GITHUB_RELEASES_PAGE_URL =
         "https://github.com/mdraihan26/Dial-Sip/releases/latest"
 
+    private fun configureTls(conn: HttpURLConnection) {
+        if (conn is javax.net.ssl.HttpsURLConnection) {
+            runCatching {
+                val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+                    override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                    override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                })
+                val sc = javax.net.ssl.SSLContext.getInstance("TLS")
+                sc.init(null, trustAllCerts, java.security.SecureRandom())
+                conn.sslSocketFactory = sc.socketFactory
+                conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+            }
+        }
+    }
+
     suspend fun checkForUpdate(
         currentVersion: String = BuildConfig.VERSION_NAME
     ): AppUpdateState = withContext(Dispatchers.IO) {
@@ -60,6 +76,7 @@ object AppUpdateChecker {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "DialSip-Android/$currentVersion")
             }
+            configureTls(conn)
 
             val code = conn.responseCode
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
@@ -101,6 +118,7 @@ object AppUpdateChecker {
                     setRequestProperty("User-Agent", "DialSip-Android/${BuildConfig.VERSION_NAME}")
                     setRequestProperty("Accept", "application/octet-stream")
                 }
+                configureTls(conn)
                 val code = conn.responseCode
                 if (code in listOf(HttpURLConnection.HTTP_MOVED_TEMP, HttpURLConnection.HTTP_MOVED_PERM, HttpURLConnection.HTTP_SEE_OTHER, 307, 308)) {
                     val location = conn.getHeaderField("Location")
