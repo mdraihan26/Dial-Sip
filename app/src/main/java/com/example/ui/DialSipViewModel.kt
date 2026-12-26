@@ -173,6 +173,9 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     private val _showPortalSyncDialog = MutableStateFlow(false)
     val showPortalSyncDialog: StateFlow<Boolean> = _showPortalSyncDialog.asStateFlow()
 
+    private val _showRechargePortal = MutableStateFlow(false)
+    val showRechargePortal: StateFlow<Boolean> = _showRechargePortal.asStateFlow()
+
     private val _headlessPortalSyncUrl = MutableStateFlow<String?>(null)
     val headlessPortalSyncUrl: StateFlow<String?> = _headlessPortalSyncUrl.asStateFlow()
 
@@ -419,15 +422,12 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
                 _liveBalance.value = fetched
                 _isSyncing.value = false
             } else if (fetched.needsPortalAuth) {
-                // Attempt fast silent WebView/cookie extraction if portal is an SPA
+                // Always sync silently in background headless WebView using saved credentials — never pop up a login page
                 val now = System.currentTimeMillis()
                 val portalUrl = PortalSyncHelper.defaultPortalBaseUrl(cfg)
-                if (!silent) {
-                    openDialogIfHeadlessNeedsLogin = true
-                    _headlessPortalSyncUrl.value = portalUrl
-                } else if (_headlessPortalSyncUrl.value == null && now - lastHeadlessAttemptMs > 20_000L) {
+                openDialogIfHeadlessNeedsLogin = false
+                if (_headlessPortalSyncUrl.value == null && (!silent || now - lastHeadlessAttemptMs > 12_000L)) {
                     lastHeadlessAttemptMs = now
-                    openDialogIfHeadlessNeedsLogin = false
                     _headlessPortalSyncUrl.value = portalUrl
                 } else {
                     _isSyncing.value = false
@@ -466,9 +466,6 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 _isSyncing.value = false
                 _liveBalance.value = fetched
-                if (!silent && fetched.errorMessage != null) {
-                    _snackbarMessage.emit(fetched.errorMessage)
-                }
             }
         }
     }
@@ -487,9 +484,6 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
                 .onSuccess { list ->
                     if (list.isNotEmpty()) {
                         _remoteCdrs.value = list
-                        if (!silent) {
-                            _snackbarMessage.emit("Synced ${list.size} CDR records")
-                        }
                     }
                 }
                 .onFailure { err ->
@@ -514,7 +508,9 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onPortalSnapshotSynced(snapshot: PortalSyncHelper.PortalSnapshot, fromDialog: Boolean) {
-        _headlessPortalSyncUrl.value = null
+        if (!fromDialog) {
+            _headlessPortalSyncUrl.value = null
+        }
         _isSyncing.value = false
         val cfg = PortalSyncHelper.normalizePortalUrls(app.accountConfig.value)
         val portalHost = PortalSyncHelper.portalHostFromConfig(cfg)
@@ -536,32 +532,31 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
         if (snapshot.cdrs.isNotEmpty()) {
             _remoteCdrs.value = snapshot.cdrs
         }
-        if (fromDialog && snapshot.balanceAmount != null) {
-            viewModelScope.launch {
-                _snackbarMessage.emit("Synced ${snapshot.currency}${snapshot.balanceAmount} from $portalHost")
-            }
-        } else if (!fromDialog && snapshot.needsLogin && openDialogIfHeadlessNeedsLogin) {
-            openDialogIfHeadlessNeedsLogin = false
-            _showPortalSyncDialog.value = true
-        }
+        openDialogIfHeadlessNeedsLogin = false
     }
 
     fun onHeadlessPortalTimeout() {
         _headlessPortalSyncUrl.value = null
         _isSyncing.value = false
-        if (openDialogIfHeadlessNeedsLogin) {
-            openDialogIfHeadlessNeedsLogin = false
-            _showPortalSyncDialog.value = true
-        }
+        openDialogIfHeadlessNeedsLogin = false
     }
 
     fun openPortalSyncDialog() {
-        _showPortalSyncDialog.value = true
+        refreshBalanceAndCdr(silent = false)
     }
 
     fun closePortalSyncDialog() {
         _showPortalSyncDialog.value = false
         _isSyncing.value = false
+    }
+
+    fun openRechargePortal() {
+        _showRechargePortal.value = true
+    }
+
+    fun closeRechargePortal() {
+        _showRechargePortal.value = false
+        refreshBalanceAndCdr(silent = true)
     }
 
     fun saveBillingApiConfig(
@@ -685,10 +680,12 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { app.repository.deleteContact(id) }
     }
 
-    fun syncDeviceContacts(context: Context) {
+    fun syncDeviceContacts(context: Context, silent: Boolean = false) {
         viewModelScope.launch {
             val count = app.repository.syncDeviceContacts(context)
-            _snackbarMessage.emit("Synced $count device contacts")
+            if (!silent && count > 0) {
+                _snackbarMessage.emit("Synced $count device contacts")
+            }
         }
     }
 

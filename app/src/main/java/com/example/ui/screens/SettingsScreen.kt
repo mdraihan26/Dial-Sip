@@ -97,6 +97,7 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenHelpAndFeedback: () -> Unit = {},
+    onOpenRecharge: (() -> Unit)? = null,
     isSyncing: Boolean = false,
     contentPadding: PaddingValues
 ) {
@@ -105,12 +106,16 @@ fun SettingsScreen(
     val hasAccount = accountConfig.username.isNotBlank() && accountConfig.domain.isNotBlank()
     val portalHost = com.example.data.PortalSyncHelper.portalHostFromConfig(accountConfig)
     val openRecharge: () -> Unit = {
-        val url = accountConfig.rechargeUrl.trim().let {
-            if (it.isEmpty() || com.example.data.PortalSyncHelper.isIpBasedPortalUrl(it)) {
-                com.example.data.PortalSyncHelper.defaultRechargeUrl(accountConfig)
-            } else it
+        if (onOpenRecharge != null) {
+            onOpenRecharge()
+        } else {
+            val url = accountConfig.rechargeUrl.trim().let {
+                if (it.isEmpty() || com.example.data.PortalSyncHelper.isIpBasedPortalUrl(it)) {
+                    com.example.data.PortalSyncHelper.defaultRechargeUrl(accountConfig)
+                } else it
+            }
+            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
         }
-        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
     }
 
     LazyColumn(

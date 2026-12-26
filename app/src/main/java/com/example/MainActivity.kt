@@ -134,6 +134,9 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         runtimePromptCompletedThisSession = true
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            viewModel.syncDeviceContacts(this, silent = true)
+        }
         promptSpecialPermissionsIfNeeded()
     }
 
@@ -155,6 +158,9 @@ class MainActivity : ComponentActivity() {
         }
         val missing = perms.any {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            viewModel.syncDeviceContacts(this, silent = true)
         }
         if (missing) {
             runtimePermissionsLauncher.launch(perms.toTypedArray())
@@ -275,6 +281,7 @@ private fun DialSipRoot(
     val showAddSipSheet by viewModel.showAddSipSheet.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val showPortalSyncDialog by viewModel.showPortalSyncDialog.collectAsStateWithLifecycle()
+    val showRechargePortal by viewModel.showRechargePortal.collectAsStateWithLifecycle()
     val headlessPortalSyncUrl by viewModel.headlessPortalSyncUrl.collectAsStateWithLifecycle()
     val playingRecordingPath by viewModel.playingRecordingPath.collectAsStateWithLifecycle()
 
@@ -312,9 +319,10 @@ private fun DialSipRoot(
 
     headlessPortalSyncUrl?.let { portalUrl ->
         HeadlessPortalSyncHost(
-            isActive = !showPortalSyncDialog,
+            isActive = !showPortalSyncDialog && !showRechargePortal,
             portalUrl = portalUrl,
             localUser = accountConfig.username.trim(),
+            localPassword = accountConfig.password,
             currency = accountConfig.balanceCurrency.ifBlank { "৳" },
             onResult = { snap -> viewModel.onPortalSnapshotSynced(snap, fromDialog = false) },
             onTimeout = viewModel::onHeadlessPortalTimeout
@@ -325,9 +333,28 @@ private fun DialSipRoot(
         PortalWebSyncDialog(
             portalUrl = com.example.data.PortalSyncHelper.defaultPortalBaseUrl(accountConfig),
             localUser = accountConfig.username.trim(),
+            localPassword = accountConfig.password,
             currency = accountConfig.balanceCurrency.ifBlank { "৳" },
+            isRechargeMode = false,
             onSnapshotSynced = { snap -> viewModel.onPortalSnapshotSynced(snap, fromDialog = true) },
             onDismiss = viewModel::closePortalSyncDialog
+        )
+    }
+
+    if (showRechargePortal) {
+        val rechargeTarget = accountConfig.rechargeUrl.trim().let {
+            if (it.isEmpty() || com.example.data.PortalSyncHelper.isIpBasedPortalUrl(it)) {
+                com.example.data.PortalSyncHelper.defaultRechargeUrl(accountConfig)
+            } else it
+        }
+        PortalWebSyncDialog(
+            portalUrl = rechargeTarget,
+            localUser = accountConfig.username.trim(),
+            localPassword = accountConfig.password,
+            currency = accountConfig.balanceCurrency.ifBlank { "৳" },
+            isRechargeMode = true,
+            onSnapshotSynced = { snap -> viewModel.onPortalSnapshotSynced(snap, fromDialog = true) },
+            onDismiss = viewModel::closeRechargePortal
         )
     }
 
@@ -359,6 +386,7 @@ private fun DialSipRoot(
                 onSaveApiConfig = viewModel::saveBillingApiConfig,
                 onCall = viewModel::placeCall,
                 onBack = viewModel::closeSubScreen,
+                onOpenRecharge = viewModel::openRechargePortal,
                 isSyncing = isSyncing
             )
             return
@@ -866,7 +894,6 @@ private fun DialSipRoot(
                             onToggleFavorite = viewModel::toggleFavorite,
                             onAddContact = viewModel::saveContact,
                             onDeleteContact = viewModel::deleteContact,
-                            onSyncContacts = { viewModel.syncDeviceContacts(context) },
                             contentPadding = innerPadding
                         )
                         AppTab.SETTINGS -> SettingsScreen(
@@ -889,6 +916,7 @@ private fun DialSipRoot(
                             onSetThemeMode = viewModel::setThemeMode,
                             onCheckForUpdates = { viewModel.checkForAppUpdate(silent = false) },
                             onOpenHelpAndFeedback = { showHelpDialog = true },
+                            onOpenRecharge = viewModel::openRechargePortal,
                             isSyncing = isSyncing,
                             contentPadding = innerPadding
                         )

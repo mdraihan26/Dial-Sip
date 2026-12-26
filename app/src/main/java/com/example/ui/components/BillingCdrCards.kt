@@ -187,9 +187,8 @@ fun AccountLiveBalanceCard(
             val currencySymbol = balance.currency.ifBlank { accountConfig.balanceCurrency.ifBlank { "৳" } }
             val balanceDisplay = when {
                 balance.phase == BalancePhase.LOADED -> "$currencySymbol${balance.amountText}"
-                balance.phase == BalancePhase.LOADING || isSyncing -> "Syncing…"
-                balance.needsPortalAuth -> "Sign in to sync"
-                balance.phase == BalancePhase.ERROR -> "Sync error"
+                balance.phase == BalancePhase.LOADING || isSyncing || balance.needsPortalAuth -> "Syncing…"
+                balance.phase == BalancePhase.ERROR -> "Syncing…"
                 else -> "Not linked"
             }
             Row(
@@ -280,15 +279,13 @@ fun AccountLiveBalanceCard(
             )
             val isRemoteSynced = balance.sourceNote.startsWith("Synced") || balance.sourceNote.startsWith("Live")
             val syncLine = when {
-                isSyncing -> "Auto-syncing from $portalHost…"
+                isSyncing || balance.needsPortalAuth -> "Auto-syncing from $portalHost…"
                 balance.phase == BalancePhase.LOADED && isRemoteSynced ->
                     "Synced from $portalHost • $currencySymbol${balance.amountText} • $cdrCount CDR rows"
                 balance.phase == BalancePhase.LOADED ->
-                    "Local balance • $currencySymbol${balance.amountText} • $cdrCount CDR rows • Tap Sync for $portalHost"
-                balance.needsPortalAuth ->
-                    "Tap Sync to sign into $portalHost & enable auto-sync"
-                balance.errorMessage != null -> balance.errorMessage
-                !accountConfig.hasBalanceApi -> "Tap Edit or Sync to link $portalHost"
+                    "Live balance • $currencySymbol${balance.amountText} • $cdrCount CDR rows"
+                balance.errorMessage != null -> "Auto-syncing from $portalHost…"
+                !accountConfig.hasBalanceApi -> "Auto-sync ready for $portalHost"
                 else -> "Auto-syncing from $portalHost…"
             }
             Text(

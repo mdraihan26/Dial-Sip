@@ -135,7 +135,12 @@ object PortalSyncHelper {
             val cols = rows.optJSONArray(i) ?: continue
             if (cols.length() < 4) continue
             val cells = (0 until cols.length()).map { cols.optString(it).trim() }
-            if (cells.any { it.equals("CALLER", ignoreCase = true) || it.equals("CALLEE", ignoreCase = true) }) {
+            val upperJoined = cells.joinToString("|").uppercase()
+            if (upperJoined.contains("CALLER") ||
+                upperJoined.contains("CALLEE") ||
+                upperJoined.contains("USERNAME") ||
+                upperJoined.contains("CALL LIMIT")
+            ) {
                 continue
             }
             // Expect [date?, caller, callee, duration, cost?, status?]
@@ -147,6 +152,9 @@ object PortalSyncHelper {
             val costStr = cells.getOrNull(if (hasDate) 4 else 3).orEmpty()
             val statusStr = cells.getOrNull(if (hasDate) 5 else 4).orEmpty().uppercase().ifBlank { "ANSWERED" }
 
+            val looksLikeDuration = durStr.contains(":") || durStr.all { it.isDigit() }
+            if (!hasDate && !looksLikeDuration) continue
+            if (caller.equals("DATE", ignoreCase = true) || callee.equals("TYPE", ignoreCase = true)) continue
             if (caller.isBlank() && callee.isBlank()) continue
             val billSec = parseDurationString(durStr)
             val ts = parseDisplayDate(dateStr) ?: (System.currentTimeMillis() - i * 1000L)
@@ -257,19 +265,65 @@ object PortalSyncHelper {
         })();
     """.trimIndent()
 
+    fun buildAutoLoginScript(username: String, password: String): String {
+        val u = username.trim()
+        if (u.isEmpty() || password.isEmpty()) return ""
+        val uJson = JSONObject.quote(u)
+        val pJson = JSONObject.quote(password)
+        return """
+            (function() {
+                try {
+                    if (window.__dialSipAutoLoginSubmitted) return;
+                    var pwdInput = document.querySelector('input[type="password"]');
+                    if (!pwdInput) return;
+                    var userInput = document.querySelector(
+                        'input[name*="user" i], input[name*="login" i], input[name*="phone" i], input[name*="email" i], input[type="email"], input[type="tel"], input[type="text"]'
+                    );
+                    if (!userInput) return;
+                    var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                    function setReactValue(el, val) {
+                        if (setter) setter.call(el, val); else el.value = val;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                    setReactValue(userInput, $uJson);
+                    setReactValue(pwdInput, $pJson);
+                    window.__dialSipAutoLoginSubmitted = true;
+                    setTimeout(function() {
+                        try {
+                            var form = pwdInput.closest('form') || userInput.closest('form');
+                            var btn = (form && form.querySelector('button[type="submit"], input[type="submit"], button')) ||
+                                document.querySelector('button[type="submit"], input[type="submit"]');
+                            if (btn) btn.click();
+                            else if (form && form.requestSubmit) form.requestSubmit();
+                            else if (form) form.submit();
+                        } catch (e) {}
+                    }, 180);
+                } catch (e) {}
+            })();
+        """.trimIndent()
+    }
+
     val EXTRACT_SCRIPT: String = """
         (function() {
             try {
                 var rows = [];
-                var trs = document.querySelectorAll('table tr');
-                for (var i = 0; i < trs.length && rows.length < 60; i++) {
-                    var cells = trs[i].querySelectorAll('td, th');
-                    if (cells.length >= 4) {
-                        var arr = [];
-                        for (var j = 0; j < cells.length; j++) {
-                            arr.push((cells[j].innerText || '').trim());
+                var tables = document.querySelectorAll('table');
+                for (var t = 0; t < tables.length && rows.length < 60; t++) {
+                    var table = tables[t];
+                    var firstRowText = (table.querySelector('tr') && table.querySelector('tr').innerText || '').toUpperCase();
+                    if (firstRowText.indexOf('CALL LIMIT') >= 0 && firstRowText.indexOf('CALLER') < 0) continue;
+                    var trs = table.querySelectorAll('tbody tr, tr');
+                    for (var i = 0; i < trs.length && rows.length < 60; i++) {
+                        if (trs[i].closest('thead')) continue;
+                        var cells = trs[i].querySelectorAll('td, th');
+                        if (cells.length >= 4) {
+                            var arr = [];
+                            for (var j = 0; j < cells.length; j++) {
+                                arr.push((cells[j].innerText || '').trim());
+                            }
+                            rows.push(arr);
                         }
-                        rows.push(arr);
                     }
                 }
                 var bodyText = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 6000) : '';

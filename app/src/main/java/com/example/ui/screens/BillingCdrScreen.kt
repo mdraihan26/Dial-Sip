@@ -62,6 +62,7 @@ fun BillingCdrScreen(
     onSaveApiConfig: (balanceUrl: String, cdrUrl: String, rechargeUrl: String, currency: String, ratePerMin: Double) -> Unit,
     onCall: (String) -> Unit,
     onBack: () -> Unit,
+    onOpenRecharge: (() -> Unit)? = null,
     isSyncing: Boolean = false
 ) {
     BackHandler(onBack = onBack)
@@ -84,11 +85,15 @@ fun BillingCdrScreen(
     }
 
     val openRecharge: () -> Unit = {
-        val url = normalized.rechargeUrl.trim()
-        if (url.startsWith("https://") || url.startsWith("http://")) {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        if (onOpenRecharge != null) {
+            onOpenRecharge()
         } else {
-            showApiForm = true
+            val url = normalized.rechargeUrl.trim()
+            if (url.startsWith("https://") || url.startsWith("http://")) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            } else {
+                showApiForm = true
+            }
         }
     }
 

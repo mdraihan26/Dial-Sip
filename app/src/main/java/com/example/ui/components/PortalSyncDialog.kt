@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
@@ -8,9 +10,11 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.RequiresApi
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,15 +76,21 @@ private fun safelyDisposeWebView(view: WebView?) {
 fun PortalWebSyncDialog(
     portalUrl: String,
     localUser: String,
+    localPassword: String = "",
     currency: String,
+    isRechargeMode: Boolean = false,
     onSnapshotSynced: (PortalSyncHelper.PortalSnapshot) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var progress by remember { mutableIntStateOf(15) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var syncedOnce by remember { mutableStateOf(false) }
     var disposed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val autoLoginJs = remember(localUser, localPassword) {
+        PortalSyncHelper.buildAutoLoginScript(localUser, localPassword)
+    }
 
     val handleSnapshot: (String) -> Unit = { payload ->
         if (!disposed) {
@@ -91,7 +101,7 @@ fun PortalWebSyncDialog(
             )
             if (snap.balanceAmount != null || snap.cdrs.isNotEmpty()) {
                 runCatching { CookieManager.getInstance().flush() }
-                if (!syncedOnce) {
+                if (!syncedOnce && !isRechargeMode) {
                     syncedOnce = true
                     scope.launch(Dispatchers.Main) {
                         onSnapshotSynced(snap)
@@ -127,14 +137,16 @@ fun PortalWebSyncDialog(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "Sync with ${PortalSyncHelper.DEFAULT_PORTAL_HOST}",
+                            text = if (isRechargeMode) "Recharge • ${PortalSyncHelper.DEFAULT_PORTAL_HOST}"
+                            else "Sync with ${PortalSyncHelper.DEFAULT_PORTAL_HOST}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Sign in once — balance & CDR auto-sync thereafter",
+                            text = if (isRechargeMode) "Balance & CDR auto-sync when done"
+                            else "Auto-syncing balance & recent CDR",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -182,9 +194,30 @@ fun PortalWebSyncDialog(
                                 }
                             }
                             webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val url = request?.url ?: return false
+                                    val scheme = url.scheme?.lowercase().orEmpty()
+                                    if (scheme != "http" && scheme != "https") {
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+                                        return true
+                                    }
+                                    return false
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (disposed || view == null || webViewRef !== view) return
                                     runCatching { view.evaluateJavascript(PortalSyncHelper.HOOK_SCRIPT, null) }
+                                    if (autoLoginJs.isNotEmpty()) {
+                                        scope.launch(Dispatchers.Main) {
+                                            delay(350L)
+                                            if (!disposed && webViewRef === view) {
+                                                runCatching { view.evaluateJavascript(autoLoginJs, null) }
+                                            }
+                                        }
+                                    }
                                     scope.launch(Dispatchers.Main) {
                                         listOf(400L, 1200L, 2500L).forEach { waitMs ->
                                             delay(waitMs)
@@ -222,7 +255,7 @@ fun PortalWebSyncDialog(
 
 /**
  * Silent 1dp WebView runner used for fast background SPA/cookie portal sync
- * without interrupting the user unless sign-in is required.
+ * including automatic credential sign-in so no visible login page pops up.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -230,6 +263,7 @@ fun HeadlessPortalSyncHost(
     isActive: Boolean,
     portalUrl: String,
     localUser: String,
+    localPassword: String = "",
     currency: String,
     onResult: (PortalSyncHelper.PortalSnapshot) -> Unit,
     onTimeout: () -> Unit
@@ -240,9 +274,12 @@ fun HeadlessPortalSyncHost(
     var disposed by remember(portalUrl) { mutableStateOf(false) }
     var webViewRef by remember(portalUrl) { mutableStateOf<WebView?>(null) }
     val scope = rememberCoroutineScope()
+    val autoLoginJs = remember(localUser, localPassword) {
+        PortalSyncHelper.buildAutoLoginScript(localUser, localPassword)
+    }
 
     LaunchedEffect(portalUrl) {
-        delay(6_000L)
+        delay(10_000L)
         if (!resolved && !disposed) {
             resolved = true
             onTimeout()
@@ -270,7 +307,7 @@ fun HeadlessPortalSyncHost(
                                 localUser = localUser,
                                 fallbackCurrency = currency
                             )
-                            if (snap.balanceAmount != null || snap.cdrs.isNotEmpty() || snap.needsLogin) {
+                            if (snap.balanceAmount != null || snap.cdrs.isNotEmpty()) {
                                 resolved = true
                                 runCatching { cm.flush() }
                                 scope.launch(Dispatchers.Main) { onResult(snap) }
@@ -282,8 +319,16 @@ fun HeadlessPortalSyncHost(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             if (disposed || resolved || view == null || webViewRef !== view) return
                             runCatching { view.evaluateJavascript(PortalSyncHelper.HOOK_SCRIPT, null) }
+                            if (autoLoginJs.isNotEmpty()) {
+                                scope.launch(Dispatchers.Main) {
+                                    delay(300L)
+                                    if (!resolved && !disposed && webViewRef === view) {
+                                        runCatching { view.evaluateJavascript(autoLoginJs, null) }
+                                    }
+                                }
+                            }
                             scope.launch(Dispatchers.Main) {
-                                listOf(500L, 1400L, 2800L).forEach { waitMs ->
+                                listOf(500L, 900L, 1300L, 1700L, 2200L).forEach { waitMs ->
                                     if (resolved || disposed || webViewRef !== view) return@launch
                                     delay(waitMs)
                                     if (resolved || disposed || webViewRef !== view) return@launch
