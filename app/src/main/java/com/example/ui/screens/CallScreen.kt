@@ -288,6 +288,16 @@ fun CallScreen(
             Spacer(Modifier.weight(1f))
 
             if (call.state == SipCallState.INCOMING_RINGING) {
+                val infiniteTransition = rememberInfiniteTransition(label = "ring_pulse")
+                val scale by infiniteTransition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 1.12f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(700, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "btn_scale"
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -302,6 +312,7 @@ fun CallScreen(
                             color = CallRed,
                             modifier = Modifier
                                 .size(72.dp)
+                                .scale(scale)
                                 .testTag("incoming_decline_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -323,6 +334,7 @@ fun CallScreen(
                             color = CallGreenBright,
                             modifier = Modifier
                                 .size(72.dp)
+                                .scale(scale)
                                 .testTag("incoming_answer_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {

@@ -132,7 +132,10 @@ class DialSipApp : Application() {
                     is CallEvent.IncomingCall -> {
                         audioController.startRinging(cachedPrefs.customRingtoneUri, cachedPrefs.vibrateOnRing)
                         CallNotificationHelper.showIncomingCallNotification(this@DialSipApp, event.session)
-                        launchCallActivity()
+                        val km = getSystemService(android.app.KeyguardManager::class.java)
+                        if (km?.isKeyguardLocked == true) {
+                            launchCallActivity()
+                        }
                     }
                     is CallEvent.CallWaiting -> {
                         SipLogger.info("CALL", "Call waiting from ${event.session.remoteNumber}")
