@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 sealed class CallEvent {
     data class IncomingCall(val session: SipCallSession) : CallEvent()
@@ -45,7 +46,10 @@ class SipEngine(
 
     private var currentConfig: SipAccountConfig = SipAccountConfig()
     private var currentNetworkTier: NetworkTier = NetworkTier.WIFI
+    @Volatile
     private var transportClient: SipTransportClient? = null
+    private val connectAttemptGen = AtomicLong(0L)
+    private var connectJob: Job? = null
     private var keepAliveJob: Job? = null
     private var refreshJob: Job? = null
     private var reconnectJob: Job? = null
@@ -53,6 +57,9 @@ class SipEngine(
     private var registerCallId: String = SipMessage.generateToken(10)
     private var registerTag: String = SipMessage.generateToken(6)
     private var registerAuthAttempted = false
+    private var registerAuthRetryCount = 0
+    private var registerPublicIp: String? = null
+    private var registerPublicPort: Int? = null
     private var inviteAuthAttempted = false
     private var registerTimeoutJob: Job? = null
 
@@ -83,9 +90,12 @@ class SipEngine(
     private var manualDisconnect = false
     @Volatile
     private var activeTransport: SipTransport = SipTransport.UDP
-    private var autoFailoverTriedTcp = false
+    private var lastSuccessfulTransport: SipTransport? = null
+    private val attemptedTransports = mutableSetOf<SipTransport>()
+    private val transportFailureReasons = mutableListOf<String>()
     private var reconnectAttempt = 0
     private var lastRegisteredEndpoint = ""
+    private var lastConfiguredHostPort = ""
 
     fun updateNetworkTier(tier: NetworkTier, networkChanged: Boolean = false) {
         val prev = currentNetworkTier
@@ -93,16 +103,27 @@ class SipEngine(
         _networkTier.value = tier
         SipLogger.info("NET", "Network tier: ${tier.label} (changed=$networkChanged)")
         if (tier == NetworkTier.NONE) {
-            setRegistrationOffline("No internet connection — waiting to reconnect")
+            connectAttemptGen.incrementAndGet()
+            connectJob?.cancel()
+            connectJob = null
+            reconnectJob?.cancel()
+            reconnectJob = null
             cancelKeepAliveAndRefresh()
-            transportClient?.disconnect()
+            val oldClient = transportClient
             transportClient = null
+            oldClient?.disconnect()
+            setRegistrationOffline("No internet connection — waiting to reconnect")
             return
         }
         if (manualDisconnect || !currentConfig.isConfigured) return
-        if (networkChanged || prev == NetworkTier.NONE || transportClient?.isConnected != true) {
+        if (_registrationState.value.phase == RegistrationPhase.AUTH_FAILED) return
+        if (networkChanged || prev == NetworkTier.NONE) {
             reconnectAttempt = 0
-            scheduleReconnect(delayMs = 500L, reason = "Network changed to ${tier.label}")
+            attemptedTransports.clear()
+            transportFailureReasons.clear()
+            scheduleReconnect(delayMs = 600L, reason = "Network changed to ${tier.label}")
+        } else if (transportClient?.isConnected != true && connectJob?.isActive != true && reconnectJob?.isActive != true) {
+            scheduleReconnect(reason = "Transport offline on ${tier.label}")
         }
     }
 
@@ -110,22 +131,39 @@ class SipEngine(
         currentConfig = config
         if (!config.isConfigured) {
             manualDisconnect = true
-            disconnectInternal(RegistrationPhase.UNCONFIGURED, "Configure amarip.net SIP account to go online")
+            lastConfiguredHostPort = ""
+            lastSuccessfulTransport = null
+            disconnectInternal(RegistrationPhase.UNCONFIGURED, "Add a SIP account to go online")
             return
         }
 
-        val resolvedTransport = if (config.transport == SipTransport.AUTO) activeTransport else config.transport
-        val targetEndpoint = "${config.effectiveHost}:${config.effectivePort}/${resolvedTransport.sipValue}"
+        val hostPort = "${config.effectiveHost}:${config.effectivePort}"
+        if (hostPort != lastConfiguredHostPort) {
+            lastConfiguredHostPort = hostPort
+            lastSuccessfulTransport = null
+        }
+
+        val resolvedTransport = if (config.transport == SipTransport.AUTO) {
+            lastSuccessfulTransport ?: activeTransport
+        } else {
+            config.transport
+        }
+        val targetEndpoint = "$hostPort/${resolvedTransport.sipValue}"
         if (!forceReconnect && _registrationState.value.isOnline && targetEndpoint == lastRegisteredEndpoint && transportClient?.isConnected == true) {
             SipLogger.info("SIP", "Already registered on $targetEndpoint — skipping unnecessary reconnect")
+            return
+        }
+        if (!forceReconnect && (connectJob?.isActive == true || _registrationState.value.phase == RegistrationPhase.CONNECTING) && transportClient?.isConnected == true) {
+            SipLogger.info("SIP", "Registration already in progress on $targetEndpoint")
             return
         }
 
         manualDisconnect = false
         reconnectAttempt = 0
-        autoFailoverTriedTcp = false
+        attemptedTransports.clear()
+        transportFailureReasons.clear()
         activeTransport = when (config.transport) {
-            SipTransport.AUTO -> SipTransport.UDP
+            SipTransport.AUTO -> lastSuccessfulTransport ?: SipTransport.UDP
             else -> config.transport
         }
         connectAndRegister(config, activeTransport)
@@ -507,108 +545,193 @@ class SipEngine(
     ) {
         cancelKeepAliveAndRefresh()
         reconnectJob?.cancel()
+        reconnectJob = null
+        connectJob?.cancel()
+
         val host = config.effectiveHost
         val port = config.effectivePort ?: return
-        activeTransport = if (transportToUse == SipTransport.AUTO) SipTransport.UDP else transportToUse
+        val attemptTransport = if (transportToUse == SipTransport.AUTO) SipTransport.UDP else transportToUse
+        activeTransport = attemptTransport
+        attemptedTransports.add(attemptTransport)
+        val attemptId = connectAttemptGen.incrementAndGet()
+
+        val oldClient = transportClient
+        transportClient = null
+        oldClient?.disconnect()
 
         _registrationState.value = _registrationState.value.copy(
             phase = RegistrationPhase.CONNECTING,
-            statusMessage = "Connecting to $host:$port (${activeTransport.sipValue})…",
-            activeTransport = activeTransport,
+            statusMessage = "Connecting to $host:$port (${attemptTransport.sipValue})…",
+            activeTransport = attemptTransport,
             activeEndpoint = "$host:$port",
             lastError = null
         )
 
-        scope.launch {
-            transportClient?.disconnect()
+        connectJob = scope.launch {
+            var createdClient: SipTransportClient? = null
             val client = SipTransportClient(
                 host = host,
                 port = port,
-                transport = activeTransport,
-                onMessageReceived = { raw -> handleIncomingRaw(raw) },
-                onTransportError = { err ->
-                    if (!manualDisconnect) {
-                        if (tryAutoFailover(config, err)) return@SipTransportClient
-                        setRegistrationOffline("Reconnecting…")
-                        scheduleReconnect(reason = err)
+                transport = attemptTransport,
+                onMessageReceived = { raw ->
+                    if (attemptId == connectAttemptGen.get() && createdClient === transportClient) {
+                        handleIncomingRaw(raw)
                     }
+                },
+                onTransportError = { err ->
+                    if (manualDisconnect || attemptId != connectAttemptGen.get() || createdClient !== transportClient) {
+                        return@SipTransportClient
+                    }
+                    recordTransportFailure(attemptTransport, err)
+                    if (tryAutoFailover(config, attemptTransport, err)) return@SipTransportClient
+                    val summary = formatFailureSummary(host, port)
+                    setRegistrationOffline(summary)
+                    scheduleReconnect(reason = summary)
                 }
             )
-            val result = client.connect()
+            createdClient = client
+            val result = client.connect(timeoutMs = 5_000)
+            if (attemptId != connectAttemptGen.get() || manualDisconnect) {
+                client.disconnect()
+                return@launch
+            }
             if (result.isFailure) {
                 val err = result.exceptionOrNull()?.message ?: "Cannot reach $host:$port"
-                if (tryAutoFailover(config, err)) return@launch
-                setRegistrationOffline("Offline — retrying automatically")
-                scheduleReconnect(reason = err)
+                client.disconnect()
+                recordTransportFailure(attemptTransport, err)
+                if (tryAutoFailover(config, attemptTransport, err)) return@launch
+                val summary = formatFailureSummary(host, port)
+                setRegistrationOffline(summary)
+                scheduleReconnect(reason = summary)
                 return@launch
             }
             transportClient = client
-            registerCallId = "${SipMessage.generateToken(10)}@${client.localIp}"
+            registerCallId = "${SipMessage.generateToken(10)}@${SipMessage.formatHostForUri(client.localIp)}"
             registerTag = SipMessage.generateToken(6)
             registerAuthAttempted = false
-            sendRegister(client, expires = resolveExpirySec(config))
+            registerAuthRetryCount = 0
+            registerPublicIp = null
+            registerPublicPort = null
+            sendRegister(client, expires = resolveExpirySec(config), attemptId = attemptId)
         }
     }
 
-    private fun tryAutoFailover(config: SipAccountConfig, reason: String): Boolean {
-        if (config.transport != SipTransport.AUTO || manualDisconnect) return false
-        if (activeTransport == SipTransport.UDP && !autoFailoverTriedTcp) {
-            autoFailoverTriedTcp = true
-            activeTransport = SipTransport.TCP
-            SipLogger.info("SIP", "AUTO transport switching UDP -> TCP ($reason)")
-            connectAndRegister(config, SipTransport.TCP)
-            return true
+    private fun recordTransportFailure(transport: SipTransport, reason: String) {
+        val shortReason = when {
+            reason.contains("refused", ignoreCase = true) -> "refused"
+            reason.contains("timeout", ignoreCase = true) || reason.contains("timed out", ignoreCase = true) -> "no reply"
+            reason.contains("unreachable", ignoreCase = true) -> "unreachable"
+            reason.contains("Unable to resolve host", ignoreCase = true) || reason.contains("UnknownHost", ignoreCase = true) -> "DNS error"
+            reason.contains("closed", ignoreCase = true) -> "closed"
+            else -> reason.take(40)
         }
-        return false
+        val entry = "${transport.sipValue}: $shortReason"
+        if (transportFailureReasons.none { it.startsWith("${transport.sipValue}:") }) {
+            transportFailureReasons.add(entry)
+        }
+    }
+
+    private fun formatFailureSummary(host: String, port: Int): String {
+        val detail = transportFailureReasons.joinToString(", ")
+        return if (detail.isNotBlank()) {
+            "$host:$port — $detail"
+        } else {
+            "No reply from $host:$port"
+        }
+    }
+
+    private fun tryAutoFailover(config: SipAccountConfig, failedTransport: SipTransport, reason: String): Boolean {
+        if (config.transport != SipTransport.AUTO || manualDisconnect) return false
+        val fallback = when (failedTransport) {
+            SipTransport.UDP -> SipTransport.TCP
+            SipTransport.TCP -> SipTransport.UDP
+            else -> return false
+        }
+        if (attemptedTransports.contains(fallback)) return false
+        SipLogger.info("SIP", "AUTO transport switching ${failedTransport.sipValue} -> ${fallback.sipValue} ($reason)")
+        connectAndRegister(config, fallback)
+        return true
     }
 
     private suspend fun sendRegister(
         client: SipTransportClient,
         expires: Int,
-        authHeader: Pair<String, String>? = null
+        authHeader: Pair<String, String>? = null,
+        attemptId: Long = connectAttemptGen.get(),
+        isAuthRetry: Boolean = false
     ) {
+        if (attemptId != connectAttemptGen.get() || client !== transportClient) return
         val cfg = currentConfig
+        val host = cfg.effectiveHost
+        val port = cfg.effectivePort ?: 5060
+        val txp = activeTransport
+        val localHost = SipMessage.formatHostForUri(client.localIp)
+        val contactHost = registerPublicIp?.let { SipMessage.formatHostForUri(it) } ?: localHost
+        val contactPort = registerPublicPort ?: client.localPort
         val aor = "sip:${cfg.username.trim()}@${cfg.domain.trim()}"
         val regUri = "sip:${cfg.domain.trim()}"
         val cseq = cseqGen.incrementAndGet()
         val branch = SipMessage.generateBranch()
         val headers = mutableListOf(
-            "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
+            "Via" to "SIP/2.0/${txp.sipValue} $localHost:${client.localPort};branch=$branch;rport",
             "Max-Forwards" to "70",
             "From" to "<$aor>;tag=$registerTag",
             "To" to "<$aor>",
             "Call-ID" to registerCallId,
             "CSeq" to "$cseq REGISTER",
-            "Contact" to "<sip:${cfg.username.trim()}@${client.localIp}:${client.localPort};transport=${activeTransport.sipValue.lowercase()}>;expires=$expires",
+            "Contact" to "<sip:${cfg.username.trim()}@$contactHost:$contactPort;transport=${txp.sipValue.lowercase()}>;expires=$expires",
             "Expires" to "$expires",
             "Allow" to ALLOW_HEADER,
             "User-Agent" to USER_AGENT
         )
         if (authHeader != null) headers.add(authHeader)
         val raw = SipMessage.formatRequest("REGISTER", regUri, headers)
-        SipLogger.tx("SIP", "REGISTER $regUri via ${activeTransport.sipValue} (Expires=$expires${if (authHeader != null) ", Auth" else ""})")
+        SipLogger.tx(
+            "SIP",
+            "REGISTER $regUri via ${txp.sipValue} -> $host:$port (Expires=$expires${if (authHeader != null) ", Auth" else ""})"
+        )
         client.send(raw).onFailure { err ->
-            if (tryAutoFailover(cfg, err.message ?: "send failed")) return
-            setRegistrationOffline("Offline — retrying automatically")
-            scheduleReconnect(reason = err.message ?: "send error")
+            if (attemptId != connectAttemptGen.get() || client !== transportClient) return
+            recordTransportFailure(txp, err.message ?: "send failed")
+            if (tryAutoFailover(cfg, txp, err.message ?: "send failed")) return
+            val summary = formatFailureSummary(host, port)
+            setRegistrationOffline(summary)
+            scheduleReconnect(reason = summary)
             return
         }
         if (expires > 0) {
             registerTimeoutJob?.cancel()
             registerTimeoutJob = scope.launch {
-                val timeoutMs = if (cfg.transport == SipTransport.AUTO && !autoFailoverTriedTcp) {
-                    5_000L // Fast failover to TCP if UDP does not reply
-                } else if (currentNetworkTier == NetworkTier.GEN_2G) {
-                    16_000L
+                val isUdp = txp == SipTransport.UDP
+                if (isUdp && !isAuthRetry) {
+                    // RFC 3261 UDP retransmissions (same branch, CSeq, Call-ID) before timing out
+                    val retransmitDelays = if (currentNetworkTier == NetworkTier.GEN_2G) {
+                        longArrayOf(1_000L, 2_000L, 4_000L, 4_000L)
+                    } else {
+                        longArrayOf(700L, 1_400L, 2_500L, 2_800L)
+                    }
+                    for (idx in retransmitDelays.indices) {
+                        delay(retransmitDelays[idx])
+                        if (manualDisconnect || attemptId != connectAttemptGen.get() || client !== transportClient) return@launch
+                        if (_registrationState.value.isOnline || _registrationState.value.phase != RegistrationPhase.CONNECTING) return@launch
+                        if (registerAuthAttempted) return@launch
+                        if (idx < retransmitDelays.lastIndex) {
+                            SipLogger.tx("SIP", "REGISTER retransmit #${idx + 1} via UDP -> $host:$port")
+                            client.send(raw)
+                        }
+                    }
                 } else {
-                    9_000L
+                    val timeoutMs = if (currentNetworkTier == NetworkTier.GEN_2G) 12_000L else 7_000L
+                    delay(timeoutMs)
                 }
-                delay(timeoutMs)
+                if (manualDisconnect || attemptId != connectAttemptGen.get() || client !== transportClient) return@launch
                 if (!_registrationState.value.isOnline && _registrationState.value.phase == RegistrationPhase.CONNECTING) {
-                    SipLogger.warn("SIP", "408 Timeout waiting for REGISTER response on ${activeTransport.sipValue}")
-                    if (tryAutoFailover(cfg, "REGISTER timeout")) return@launch
-                    setRegistrationOffline("Waiting for ${cfg.effectiveHost}:${cfg.effectivePort}…")
-                    scheduleReconnect(reason = "REGISTER timeout")
+                    SipLogger.warn("SIP", "408 Timeout waiting for REGISTER response on ${txp.sipValue}")
+                    recordTransportFailure(txp, "no reply")
+                    if (!isAuthRetry && tryAutoFailover(cfg, txp, "REGISTER timeout")) return@launch
+                    val summary = formatFailureSummary(host, port)
+                    setRegistrationOffline(summary)
+                    scheduleReconnect(reason = summary)
                 }
             }
         }
@@ -655,14 +778,25 @@ class SipEngine(
     }
 
     private suspend fun handleRegisterResponse(msg: SipMessage) {
+        if (msg.callId.isNotBlank() && msg.callId != registerCallId) return
         val code = msg.statusCode
         if (code in 100..199) return
         registerTimeoutJob?.cancel()
 
+        // Capture NAT-reflected public address/port from top Via header (RFC 3581)
+        msg.viaList.firstOrNull()?.let { via ->
+            SipMessage.extractViaReceived(via)?.let { registerPublicIp = it }
+            SipMessage.extractViaRport(via)?.let { registerPublicPort = it }
+        }
+
+        val attemptId = connectAttemptGen.get()
         when {
             code in 200..299 -> {
                 reconnectAttempt = 0
-                autoFailoverTriedTcp = false
+                lastSuccessfulTransport = activeTransport
+                attemptedTransports.clear()
+                transportFailureReasons.clear()
+                registerAuthRetryCount = 0
                 val grantedExpires = SipMessage.extractContactExpires(msg.contact)
                     ?: msg.expires
                     ?: resolveExpirySec(currentConfig)
@@ -685,7 +819,12 @@ class SipEngine(
             }
             code == 401 || code == 407 -> {
                 val client = transportClient ?: return
-                if (registerAuthAttempted) {
+                val challenge = SipDigestAuth.parseChallenge(msg)
+                if (challenge == null) {
+                    setRegistrationError("Server sent unsupported auth scheme ($code)", code)
+                    return
+                }
+                if (registerAuthAttempted && !(challenge.stale && registerAuthRetryCount < 1)) {
                     _registrationState.value = _registrationState.value.copy(
                         phase = RegistrationPhase.AUTH_FAILED,
                         statusMessage = SipErrorMapper.describeStatusCode(code, msg.reasonPhrase),
@@ -695,10 +834,8 @@ class SipEngine(
                     cancelKeepAliveAndRefresh()
                     return
                 }
-                val challenge = SipDigestAuth.parseChallenge(msg)
-                if (challenge == null) {
-                    setRegistrationError("Server sent unsupported auth scheme ($code)")
-                    return
+                if (registerAuthAttempted && challenge.stale) {
+                    registerAuthRetryCount++
                 }
                 registerAuthAttempted = true
                 val authHeader = SipDigestAuth.buildAuthorizationHeader(
@@ -708,14 +845,20 @@ class SipEngine(
                     method = "REGISTER",
                     uri = "sip:${currentConfig.domain.trim()}"
                 )
-                sendRegister(client, resolveExpirySec(currentConfig), authHeader)
+                sendRegister(
+                    client = client,
+                    expires = resolveExpirySec(currentConfig),
+                    authHeader = authHeader,
+                    attemptId = attemptId,
+                    isAuthRetry = true
+                )
             }
             code == 403 -> {
                 _registrationState.value = _registrationState.value.copy(
                     phase = RegistrationPhase.AUTH_FAILED,
                     statusMessage = SipErrorMapper.describeStatusCode(code, msg.reasonPhrase),
                     lastResponseCode = code,
-                    lastError = "403 Forbidden — verify credentials with amarip.net"
+                    lastError = "403 Forbidden — verify credentials or allowed IP with ${currentConfig.domain}"
                 )
                 cancelKeepAliveAndRefresh()
             }
@@ -1144,22 +1287,30 @@ class SipEngine(
 
     private fun scheduleReconnect(delayMs: Long? = null, reason: String) {
         if (manualDisconnect || !currentConfig.isConfigured || currentNetworkTier == NetworkTier.NONE) return
+        if (_registrationState.value.phase == RegistrationPhase.AUTH_FAILED) return
         reconnectJob?.cancel()
         val backoff = delayMs ?: when (reconnectAttempt) {
-            0 -> 1_500L
-            1 -> 3_000L
-            2 -> 6_000L
-            3 -> 12_000L
-            else -> 25_000L
+            0 -> 4_000L
+            1 -> 8_000L
+            2 -> 15_000L
+            3 -> 30_000L
+            else -> 45_000L
         }
         reconnectAttempt++
         SipLogger.warn("SIP", "Reconnecting in ${backoff / 1000}s (attempt #$reconnectAttempt): $reason")
         _registrationState.update { it.copy(reconnectAttempt = reconnectAttempt) }
         reconnectJob = scope.launch {
             delay(backoff)
-            if (!manualDisconnect && currentNetworkTier != NetworkTier.NONE) {
-                autoFailoverTriedTcp = false
-                val nextTransport = if (currentConfig.transport == SipTransport.AUTO) SipTransport.UDP else currentConfig.transport
+            if (!manualDisconnect && currentNetworkTier != NetworkTier.NONE &&
+                _registrationState.value.phase != RegistrationPhase.AUTH_FAILED
+            ) {
+                attemptedTransports.clear()
+                transportFailureReasons.clear()
+                val nextTransport = if (currentConfig.transport == SipTransport.AUTO) {
+                    lastSuccessfulTransport ?: SipTransport.UDP
+                } else {
+                    currentConfig.transport
+                }
                 connectAndRegister(currentConfig, nextTransport)
             }
         }
@@ -1189,12 +1340,19 @@ class SipEngine(
     }
 
     private fun disconnectInternal(phase: RegistrationPhase, message: String) {
+        connectAttemptGen.incrementAndGet()
+        connectJob?.cancel()
+        connectJob = null
         cancelKeepAliveAndRefresh()
         reconnectJob?.cancel()
+        reconnectJob = null
         primaryRtp.stop()
-        transportClient?.disconnect()
+        val oldClient = transportClient
         transportClient = null
+        oldClient?.disconnect()
         lastRegisteredEndpoint = ""
+        attemptedTransports.clear()
+        transportFailureReasons.clear()
         _registrationState.value = SipRegistrationState(phase = phase, statusMessage = message)
     }
 

@@ -139,6 +139,21 @@ data class SipMessage(
             return match?.groupValues?.get(1)?.toIntOrNull()
         }
 
+        fun extractViaReceived(viaHeader: String): String? {
+            val match = Regex(";\\s*received=([^;\\s]+)", RegexOption.IGNORE_CASE).find(viaHeader)
+            return match?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        fun extractViaRport(viaHeader: String): Int? {
+            val match = Regex(";\\s*rport=(\\d+)", RegexOption.IGNORE_CASE).find(viaHeader)
+            return match?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..65535 }
+        }
+
+        fun formatHostForUri(host: String): String {
+            val trimmed = host.trim()
+            return if (trimmed.contains(':') && !trimmed.startsWith('[')) "[$trimmed]" else trimmed
+        }
+
         fun generateToken(bytes: Int = 8): String {
             val arr = ByteArray(bytes)
             SecureRandom().nextBytes(arr)
@@ -197,7 +212,8 @@ object SipDigestAuth {
         val qop: String?,
         val opaque: String?,
         val algorithm: String,
-        val isProxy: Boolean
+        val isProxy: Boolean,
+        val stale: Boolean = false
     )
 
     fun parseChallenge(response: SipMessage): Challenge? {
@@ -216,7 +232,8 @@ object SipDigestAuth {
             qop = params["qop"],
             opaque = params["opaque"],
             algorithm = params["algorithm"] ?: "MD5",
-            isProxy = isProxy
+            isProxy = isProxy,
+            stale = params["stale"].equals("true", ignoreCase = true)
         )
     }
 

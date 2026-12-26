@@ -220,14 +220,26 @@ fun AccountLiveBalanceCard(
             Spacer(Modifier.height(8.dp))
 
             val poisha = (accountConfig.ratePerMinute * 100.0).roundToInt()
+            val transportLabel = when {
+                registrationState.isOnline && registrationState.activeTransport != null ->
+                    registrationState.activeTransport.sipValue
+                accountConfig.transport == com.example.sip.SipTransport.AUTO -> "Auto"
+                else -> accountConfig.transport.sipValue
+            }
+            val codecLabel = when {
+                accountConfig.autoCodecByNetwork -> "Auto"
+                else -> accountConfig.enabledCodecs.firstOrNull()?.sdpName ?: "Auto"
+            }
             Text(
-                text = "At $poisha poisha/minute • Auto • Auto",
+                text = "At $poisha poisha/minute • $transportLabel • $codecLabel",
                 style = MaterialTheme.typography.labelMedium,
                 color = mutedColor
             )
             val syncLine = when {
-                balance.phase == BalancePhase.LOADED ->
+                balance.phase == BalancePhase.LOADED && accountConfig.hasBalanceApi ->
                     "Synced from ${accountConfig.domain} • $currencySymbol${balance.amountText} • $cdrCount CDR rows"
+                balance.phase == BalancePhase.LOADED ->
+                    "Local balance • $currencySymbol${balance.amountText} • $cdrCount CDR rows"
                 balance.errorMessage != null -> balance.errorMessage
                 !accountConfig.hasBalanceApi -> "Tap Edit or Top Up to link ${accountConfig.domain} live API"
                 else -> "Auto-syncing from ${accountConfig.domain}…"
@@ -239,6 +251,21 @@ fun AccountLiveBalanceCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (accountConfig.isConfigured && !registrationState.isOnline && registrationState.statusMessage.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = registrationState.statusMessage,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                    color = when (registrationState.phase) {
+                        RegistrationPhase.AUTH_FAILED, RegistrationPhase.ERROR -> CallRed
+                        RegistrationPhase.CONNECTING -> CallAmber
+                        else -> mutedColor
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("sip_registration_status_detail")
+                )
+            }
 
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = cardBorder.copy(alpha = 0.7f))

@@ -126,4 +126,29 @@ class SipCoreTest {
         assertFalse(AppUpdateChecker.isNewerVersion("1.1.0", "1.1"))
         assertFalse(AppUpdateChecker.isNewerVersion("1.2", "1.1.9"))
     }
+
+    @Test
+    fun `parse Via received rport and IPv6 URI host formatting`() {
+        val via = "SIP/2.0/UDP 192.168.0.105:49152;branch=z9hG4bKabc;received=103.170.231.50;rport=61432"
+        assertEquals("103.170.231.50", SipMessage.extractViaReceived(via))
+        assertEquals(61432, SipMessage.extractViaRport(via))
+        assertEquals("192.168.0.105", SipMessage.formatHostForUri("192.168.0.105"))
+        assertEquals("[2001:db8::1]", SipMessage.formatHostForUri("2001:db8::1"))
+        assertEquals("[2001:db8::1]", SipMessage.formatHostForUri("[2001:db8::1]"))
+    }
+
+    @Test
+    fun `parse stale Digest auth challenge`() {
+        val raw = buildString {
+            append("SIP/2.0 401 Unauthorized\r\n")
+            append("CSeq: 5 REGISTER\r\n")
+            append("WWW-Authenticate: Digest realm=\"103.170.231.10\", nonce=\"freshnonce\", stale=true, algorithm=MD5\r\n")
+            append("Content-Length: 0\r\n\r\n")
+        }
+        val msg = SipMessage.parse(raw)!!
+        val challenge = SipDigestAuth.parseChallenge(msg)!!
+        assertTrue(challenge.stale)
+        assertEquals("103.170.231.10", challenge.realm)
+        assertEquals("freshnonce", challenge.nonce)
+    }
 }

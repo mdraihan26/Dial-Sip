@@ -8,6 +8,7 @@ import com.example.DialSipApp
 import com.example.data.AppPreferences
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateState
+import com.example.data.UpdateDownloadState
 import com.example.data.BillingCdrClient
 import com.example.data.BlockedNumberEntity
 import com.example.data.CallLogEntity
@@ -136,6 +137,9 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
+    private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState.asStateFlow()
+
     private val _showAddSipSheet = MutableStateFlow(false)
     val showAddSipSheet: StateFlow<Boolean> = _showAddSipSheet.asStateFlow()
 
@@ -189,6 +193,7 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
                 }
                 is AppUpdateState.UpToDate -> {
                     CallNotificationHelper.cancelUpdateNotification(app)
+                    _updateDownloadState.value = UpdateDownloadState.Idle
                     if (!silent) _snackbarMessage.emit("Dial Sip is up to date")
                 }
                 is AppUpdateState.Error -> {
@@ -196,6 +201,62 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
                 }
                 else -> Unit
             }
+        }
+    }
+
+    fun startInAppUpdate() {
+        val info = (_updateState.value as? AppUpdateState.UpdateAvailable)?.info ?: return
+        if (_updateDownloadState.value is UpdateDownloadState.Downloading) return
+        if (!info.downloadUrl.lowercase().endsWith(".apk")) {
+            // No direct APK asset attached — fall back to the release page
+            _updateDownloadState.value = UpdateDownloadState.Failed("No direct APK found in release.")
+            return
+        }
+
+        _updateDownloadState.value = UpdateDownloadState.Downloading(0, 0L, -1L)
+        viewModelScope.launch {
+            val result = AppUpdateChecker.downloadApkToCache(
+                context = app,
+                downloadUrl = info.downloadUrl,
+                onProgress = { pct, read, total ->
+                    _updateDownloadState.value = UpdateDownloadState.Downloading(pct, read, total)
+                }
+            )
+            result.onSuccess { file ->
+                if (AppUpdateChecker.canInstallPackages(app)) {
+                    _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(file)
+                    AppUpdateChecker.launchApkInstaller(app, file)
+                } else {
+                    _updateDownloadState.value = UpdateDownloadState.PermissionNeeded(file)
+                    AppUpdateChecker.openInstallPermissionSettings(app)
+                }
+            }.onFailure { err ->
+                _updateDownloadState.value = UpdateDownloadState.Failed(
+                    err.message ?: "Download failed. Please retry."
+                )
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val file = when (val st = _updateDownloadState.value) {
+            is UpdateDownloadState.ReadyToInstall -> st.apkFile
+            is UpdateDownloadState.PermissionNeeded -> st.apkFile
+            else -> return
+        }
+        if (AppUpdateChecker.canInstallPackages(app)) {
+            _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(file)
+            AppUpdateChecker.launchApkInstaller(app, file)
+        } else {
+            AppUpdateChecker.openInstallPermissionSettings(app)
+        }
+    }
+
+    fun resumePendingInstallIfAllowed() {
+        val st = _updateDownloadState.value
+        if (st is UpdateDownloadState.PermissionNeeded && AppUpdateChecker.canInstallPackages(app)) {
+            _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(st.apkFile)
+            AppUpdateChecker.launchApkInstaller(app, st.apkFile)
         }
     }
 

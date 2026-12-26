@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.resumePendingInstallIfAllowed()
         viewModel.checkForAppUpdate(silent = true, minIntervalMs = 5 * 60_000L)
     }
 
@@ -166,6 +167,7 @@ private fun DialSipRoot(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val showAddSipSheet by viewModel.showAddSipSheet.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -179,7 +181,10 @@ private fun DialSipRoot(
     if (forcedUpdate != null) {
         ForceUpdateDialog(
             info = forcedUpdate,
-            onUpdateNow = { onOpenUpdateUrl(forcedUpdate.downloadUrl) },
+            downloadState = updateDownloadState,
+            onUpdateNow = viewModel::startInAppUpdate,
+            onInstallDownloaded = viewModel::installDownloadedUpdate,
+            onOpenInBrowser = { onOpenUpdateUrl(forcedUpdate.downloadUrl) },
             onQuitApp = onQuitApp
         )
     }

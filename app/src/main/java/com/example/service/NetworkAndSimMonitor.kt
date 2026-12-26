@@ -23,25 +23,39 @@ class NetworkAndSimMonitor(
 ) {
     private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private var lastNetworkHandle: Long = -1L
+    private var lastTier: NetworkTier? = null
     private var registered = false
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             val handle = network.networkHandle
-            val changed = lastNetworkHandle != -1L && lastNetworkHandle != handle
+            val tier = detectCurrentTier()
+            val handleChanged = lastNetworkHandle != -1L && lastNetworkHandle != handle
+            val recovered = lastTier == NetworkTier.NONE && tier != NetworkTier.NONE
             lastNetworkHandle = handle
-            onNetworkChanged(detectCurrentTier(), changed)
+            lastTier = tier
+            onNetworkChanged(tier, handleChanged || recovered)
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             val handle = network.networkHandle
-            val changed = lastNetworkHandle != -1L && lastNetworkHandle != handle
+            val tier = classifyCapabilities(caps)
+            val handleChanged = lastNetworkHandle != -1L && lastNetworkHandle != handle
+            val tierChanged = lastTier != null && lastTier != tier
+            val recovered = lastTier == NetworkTier.NONE && tier != NetworkTier.NONE
+            if (!handleChanged && !tierChanged) return
             lastNetworkHandle = handle
-            onNetworkChanged(classifyCapabilities(caps), changed)
+            lastTier = tier
+            onNetworkChanged(tier, handleChanged || recovered)
         }
 
         override fun onLost(network: Network) {
-            onNetworkChanged(detectCurrentTier(), true)
+            val tier = detectCurrentTier()
+            lastTier = tier
+            if (tier == NetworkTier.NONE) {
+                lastNetworkHandle = -1L
+            }
+            onNetworkChanged(tier, true)
         }
     }
 
