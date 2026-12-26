@@ -26,8 +26,10 @@ sealed class CallEvent {
         val session: SipCallSession,
         val outcome: String, // "INCOMING", "OUTGOING", "MISSED", "REJECTED"
         val durationSec: Int,
-        val reason: String
+        val reason: String,
+        val carrierAnnouncement: CarrierAnnouncement? = null
     ) : CallEvent()
+    data class CarrierNotice(val announcement: CarrierAnnouncement) : CallEvent()
     data class ToastMessage(val message: String) : CallEvent()
 }
 
@@ -360,13 +362,13 @@ class SipEngine(
     fun declineWaitingCall() {
         val waiting = _waitingCall.value ?: return
         scope.launch {
-            sendBusyHere(waiting)
+            sendBusyHere(waiting, onAnotherCall = true)
             _events.emit(
                 CallEvent.CallEnded(
                     session = waiting.copy(state = SipCallState.ENDED),
                     outcome = "REJECTED",
                     durationSec = 0,
-                    reason = "Busy Here (Q.850 #17)"
+                    reason = "Busy Here — on another call"
                 )
             )
             _waitingCall.value = null
@@ -890,17 +892,24 @@ class SipEngine(
             100 -> {
                 _activeCall.value = call.copy(statusNote = "Trying…", lastSipCode = 100)
             }
-            180, 183 -> {
+            180, 182, 183 -> {
                 val updated = call.copy(
                     state = SipCallState.OUTGOING_RINGING,
                     remoteTag = remoteTag.ifBlank { call.remoteTag },
                     inviteToHeader = msg.to.ifBlank { call.inviteToHeader },
                     inviteContactUri = contactUri,
                     lastSipCode = code,
-                    statusNote = if (code == 180) "Ringing…" else "Session progress…"
+                    statusNote = when (code) {
+                        180 -> "Ringing…"
+                        182 -> "On another call (Waiting)…"
+                        else -> "Session progress…"
+                    }
                 )
                 _activeCall.value = updated
                 _events.emit(CallEvent.CallStateChanged(updated))
+                if (code == 182 && call.lastSipCode != 182) {
+                    _events.emit(CallEvent.CarrierNotice(CarrierAnnouncement.ON_ANOTHER_CALL))
+                }
             }
             in 200..299 -> {
                 sendAck(call, msg, client)
@@ -976,8 +985,10 @@ class SipEngine(
             }
             else -> {
                 sendAck(call, msg, client)
+                val reasonHeaders = (msg.headerValues("reason") + msg.headerValues("x-call-status")).joinToString(" | ")
                 val desc = SipErrorMapper.describeStatusCode(code, msg.reasonPhrase)
-                finishActiveCall("OUTGOING", desc)
+                val announcement = SipErrorMapper.resolveCarrierAnnouncement(code, msg.reasonPhrase, reasonHeaders)
+                finishActiveCall("OUTGOING", desc, announcement)
             }
         }
     }
@@ -1135,7 +1146,7 @@ class SipEngine(
                 _waitingCall.value = session
                 _events.emit(CallEvent.CallWaiting(session))
             } else {
-                sendSimpleResponse(session, 486, "Busy Here")
+                sendBusyHere(session, onAnotherCall = true)
             }
         } else {
             _activeCall.value = session
@@ -1193,7 +1204,11 @@ class SipEngine(
         }
     }
 
-    private suspend fun finishActiveCall(outcome: String, reason: String) {
+    private suspend fun finishActiveCall(
+        outcome: String,
+        reason: String,
+        carrierAnnouncement: CarrierAnnouncement? = null
+    ) {
         primaryRtp.stop()
         val call = _activeCall.value ?: return
         val durationSec = call.connectedAtMs?.let {
@@ -1203,7 +1218,7 @@ class SipEngine(
         _activeCall.value = null
         seenIncomingCallIds.remove(call.callId)
         SipLogger.info("CALL", "Call ended: $outcome (${durationSec}s) — $reason")
-        _events.emit(CallEvent.CallEnded(ended, outcome, durationSec, reason))
+        _events.emit(CallEvent.CallEnded(ended, outcome, durationSec, reason, carrierAnnouncement))
     }
 
     private suspend fun sendBye(call: SipCallSession, client: SipTransportClient) {
@@ -1245,13 +1260,13 @@ class SipEngine(
         client.send(req)
     }
 
-    private suspend fun sendBusyHere(call: SipCallSession) {
+    private suspend fun sendBusyHere(call: SipCallSession, onAnotherCall: Boolean = false) {
         recentlyRejectedCallResponses[call.callId] = System.currentTimeMillis() to call
         sendSimpleResponse(
             call = call,
             code = 486,
             reason = "Busy Here",
-            extraHeaders = BUSY_REASON_HEADERS
+            extraHeaders = if (onAnotherCall) ON_ANOTHER_CALL_REASON_HEADERS else BUSY_REASON_HEADERS
         )
     }
 
@@ -1436,6 +1451,13 @@ class SipEngine(
         val BUSY_REASON_HEADERS: List<Pair<String, String>> = listOf(
             "Reason" to "Q.850;cause=17;text=\"User busy\"",
             "Reason" to "SIP;cause=486;text=\"Busy Here\"",
+            "X-Call-Status" to "busy-now",
+            "X-Asterisk-HangupCauseCode" to "17"
+        )
+        val ON_ANOTHER_CALL_REASON_HEADERS: List<Pair<String, String>> = listOf(
+            "Reason" to "Q.850;cause=17;text=\"User busy\"",
+            "Reason" to "SIP;cause=486;text=\"Currently on another call\"",
+            "X-Call-Status" to "on-another-call",
             "X-Asterisk-HangupCauseCode" to "17"
         )
 

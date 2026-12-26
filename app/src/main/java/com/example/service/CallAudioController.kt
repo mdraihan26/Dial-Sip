@@ -18,8 +18,10 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.example.data.CallerIdAnnouncementMode
 import com.example.sip.AudioRoute
+import com.example.sip.CarrierAnnouncement
 import com.example.sip.SipLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +45,8 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var pendingAnnouncement: String? = null
+    private var pendingCarrierAnnouncement: CarrierAnnouncement? = null
+    private var activeCarrierEnglishText: String? = null
     private var proximityWakeLock: PowerManager.WakeLock? = null
 
     private var isAutoSpeakerEnabled = false
@@ -169,27 +173,145 @@ class CallAudioController(private val context: Context) : SensorEventListener {
         }
     }
 
-    private fun speakCallerAnnouncement(phrase: String) {
+    private fun ensureTtsInitialized(onReady: () -> Unit) {
+        if (tts != null) {
+            if (ttsReady) onReady()
+            return
+        }
         runCatching {
-            if (tts == null) {
-                pendingAnnouncement = phrase
-                tts = TextToSpeech(context.applicationContext) { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        ttsReady = true
-                        runCatching { tts?.language = Locale.getDefault() }
-                        val pending = pendingAnnouncement
-                        pendingAnnouncement = null
-                        if (isRingingActive && !pending.isNullOrBlank()) {
-                            tts?.speak(pending, TextToSpeech.QUEUE_FLUSH, null, "caller_id_announce")
+            tts = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    tts?.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) = Unit
+                        override fun onDone(utteranceId: String?) {
+                            if (utteranceId == UTTERANCE_CARRIER_BN) {
+                                val en = activeCarrierEnglishText
+                                activeCarrierEnglishText = null
+                                if (!en.isNullOrBlank()) {
+                                    speakEnglishFollowUp(en)
+                                }
+                            }
                         }
-                    }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            if (utteranceId == UTTERANCE_CARRIER_BN) {
+                                val en = activeCarrierEnglishText
+                                activeCarrierEnglishText = null
+                                if (!en.isNullOrBlank()) {
+                                    speakEnglishFollowUp(en)
+                                }
+                            }
+                        }
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            if (utteranceId == UTTERANCE_CARRIER_BN) {
+                                val en = activeCarrierEnglishText
+                                activeCarrierEnglishText = null
+                                if (!en.isNullOrBlank()) {
+                                    speakEnglishFollowUp(en)
+                                }
+                            }
+                        }
+                    })
+                    onReady()
                 }
-            } else if (ttsReady) {
-                tts?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "caller_id_announce")
-            } else {
-                pendingAnnouncement = phrase
             }
         }
+    }
+
+    private fun speakCallerAnnouncement(phrase: String) {
+        pendingAnnouncement = phrase
+        ensureTtsInitialized {
+            val pending = pendingAnnouncement
+            pendingAnnouncement = null
+            if (isRingingActive && !pending.isNullOrBlank()) {
+                runCatching {
+                    tts?.language = Locale.getDefault()
+                    tts?.speak(pending, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_CALLER_ID)
+                }
+            }
+        }
+        if (ttsReady && isRingingActive) {
+            pendingAnnouncement = null
+            runCatching {
+                tts?.language = Locale.getDefault()
+                tts?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_CALLER_ID)
+            }
+        }
+    }
+
+    fun speakCarrierAnnouncement(announcement: CarrierAnnouncement) {
+        stopCarrierAnnouncement()
+        pendingCarrierAnnouncement = announcement
+        ensureTtsInitialized {
+            val queued = pendingCarrierAnnouncement
+            pendingCarrierAnnouncement = null
+            if (queued != null) {
+                startCarrierSpeechSequence(queued)
+            }
+        }
+        if (ttsReady) {
+            pendingCarrierAnnouncement = null
+            startCarrierSpeechSequence(announcement)
+        }
+    }
+
+    private fun startCarrierSpeechSequence(announcement: CarrierAnnouncement) {
+        val engine = tts ?: return
+        runCatching {
+            val bnLocale = selectBestLocale(
+                engine,
+                Locale("bn", "BD"),
+                Locale("bn", "IN"),
+                Locale("bn"),
+                Locale.getDefault()
+            )
+            engine.language = bnLocale
+            engine.setSpeechRate(0.95f)
+            activeCarrierEnglishText = announcement.enText
+            val code = engine.speak(announcement.bnText, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_CARRIER_BN)
+            if (code != TextToSpeech.SUCCESS) {
+                activeCarrierEnglishText = null
+                speakEnglishFollowUp(announcement.enText)
+            }
+        }.onFailure {
+            activeCarrierEnglishText = null
+        }
+    }
+
+    private fun speakEnglishFollowUp(enText: String) {
+        val engine = tts ?: return
+        runCatching {
+            val enLocale = selectBestLocale(engine, Locale.US, Locale.UK, Locale.ENGLISH, Locale.getDefault())
+            engine.language = enLocale
+            engine.setSpeechRate(0.96f)
+            engine.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, UTTERANCE_CARRIER_PAUSE)
+            engine.speak(enText, TextToSpeech.QUEUE_ADD, null, UTTERANCE_CARRIER_EN)
+        }
+    }
+
+    private fun selectBestLocale(engine: TextToSpeech, vararg candidates: Locale): Locale {
+        for (loc in candidates) {
+            val avail = runCatching { engine.isLanguageAvailable(loc) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (avail >= TextToSpeech.LANG_AVAILABLE) {
+                return loc
+            }
+        }
+        return Locale.getDefault()
+    }
+
+    fun stopCarrierAnnouncement() {
+        pendingCarrierAnnouncement = null
+        activeCarrierEnglishText = null
+        runCatching { tts?.stop() }
     }
 
     fun stopRinging() {
@@ -227,6 +349,7 @@ class CallAudioController(private val context: Context) : SensorEventListener {
         autoSpeaker: Boolean,
         onAutoRouteChanged: (AudioRoute) -> Unit = {}
     ) {
+        stopCarrierAnnouncement()
         stopRinging()
         isAutoSpeakerEnabled = autoSpeaker
         refreshAvailableRoutes()
@@ -350,4 +473,11 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    companion object {
+        private const val UTTERANCE_CALLER_ID = "caller_id_announce"
+        private const val UTTERANCE_CARRIER_BN = "carrier_bn"
+        private const val UTTERANCE_CARRIER_PAUSE = "carrier_pause"
+        private const val UTTERANCE_CARRIER_EN = "carrier_en"
+    }
 }

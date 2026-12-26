@@ -70,7 +70,8 @@ data class AppPreferences(
     val yourCallingCardPhotoUri: String = "",
     val callingCardVisibility: CallingCardVisibility = CallingCardVisibility.EVERYONE,
     val contactCallingCards: Map<String, ContactCallingCard> = emptyMap(),
-    val contactRingtones: Map<String, Pair<String, String>> = emptyMap()
+    val contactRingtones: Map<String, Pair<String, String>> = emptyMap(),
+    val carrierVoiceAlertsEnabled: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -112,7 +113,8 @@ class PreferencesRepository(private val context: Context) {
             callingCardVisibility = CallingCardVisibility.entries.firstOrNull { it.name == visName }
                 ?: CallingCardVisibility.EVERYONE,
             contactCallingCards = decodeContactCards(p[KEY_CONTACT_CARDS].orEmpty()),
-            contactRingtones = decodeContactRingtones(p[KEY_CONTACT_RINGTONES].orEmpty())
+            contactRingtones = decodeContactRingtones(p[KEY_CONTACT_RINGTONES].orEmpty()),
+            carrierVoiceAlertsEnabled = p[KEY_CARRIER_VOICE_ALERTS] ?: true
         )
     }
 
@@ -243,6 +245,10 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setCarrierVoiceAlertsEnabled(enabled: Boolean) {
+        context.dialSipDataStore.edit { it[KEY_CARRIER_VOICE_ALERTS] = enabled }
+    }
+
     private fun decodeContactCards(raw: String): Map<String, ContactCallingCard> {
         if (raw.isBlank()) return emptyMap()
         return runCatching {
@@ -326,5 +332,6 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_CARD_VISIBILITY = stringPreferencesKey("card_visibility")
         private val KEY_CONTACT_CARDS = stringPreferencesKey("contact_cards")
         private val KEY_CONTACT_RINGTONES = stringPreferencesKey("contact_ringtones")
+        private val KEY_CARRIER_VOICE_ALERTS = booleanPreferencesKey("carrier_voice_alerts")
     }
 }

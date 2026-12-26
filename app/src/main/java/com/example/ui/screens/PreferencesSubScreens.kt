@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +56,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.AppPreferences
 import com.example.service.SimSlotInfo
+import com.example.sip.CarrierAnnouncement
 import com.example.sip.SipAccountConfig
 import com.example.sip.SipCodec
 import com.example.ui.theme.CallAmber
@@ -166,6 +168,8 @@ fun AppearanceAndSoundScreen(
     onSetDialpadTones: (Boolean) -> Unit,
     onSetVibrate: (Boolean) -> Unit,
     onSetRingtone: (uri: String, name: String) -> Unit,
+    onSetCarrierVoiceAlerts: (Boolean) -> Unit = {},
+    onPreviewCarrierAnnouncement: (CarrierAnnouncement) -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -287,6 +291,60 @@ fun AppearanceAndSoundScreen(
                     checked = preferences.vibrateOnRing,
                     onCheckedChange = onSetVibrate
                 )
+            }
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text("Operator Voice Alerts (Bangla & English)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
+            item {
+                ToggleCard(
+                    title = "Carrier voice announcements",
+                    subtitle = "Speak Bangla & English operator status messages when a number is on another call, busy, or switched off.",
+                    checked = preferences.carrierVoiceAlertsEnabled,
+                    onCheckedChange = onSetCarrierVoiceAlerts
+                )
+            }
+            items(CarrierAnnouncement.entries) { announcement ->
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = announcement.title,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = announcement.bnText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = announcement.enText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(onClick = { onPreviewCarrierAnnouncement(announcement) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Preview ${announcement.title}",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
         }
     }

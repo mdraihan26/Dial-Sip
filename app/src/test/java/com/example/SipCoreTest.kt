@@ -182,4 +182,28 @@ class SipCoreTest {
         assertEquals("102 INVITE", parsed.cSeqRaw)
         assertTrue(parsed.to.contains("tag=loc123"))
     }
+
+    @Test
+    fun `SipErrorMapper resolves all 3 bilingual carrier announcements accurately`() {
+        val anotherCall = com.example.sip.SipErrorMapper.resolveCarrierAnnouncement(
+            code = 486,
+            reason = "Busy Here",
+            reasonHeaders = "SIP;cause=486;text=\"Currently on another call\""
+        )
+        assertEquals(com.example.sip.CarrierAnnouncement.ON_ANOTHER_CALL, anotherCall)
+        assertEquals(com.example.sip.CarrierAnnouncement.ON_ANOTHER_CALL, com.example.sip.SipErrorMapper.resolveCarrierAnnouncement(182, "Queued"))
+        assertTrue(anotherCall!!.bnText.contains("অন্য একটি কলে কথা বলছেন"))
+        assertEquals("Sorry, the number you have dialed is currently on another call.", anotherCall.enText)
+
+        val busyNow = com.example.sip.SipErrorMapper.resolveCarrierAnnouncement(486, "Busy Here")
+        assertEquals(com.example.sip.CarrierAnnouncement.BUSY_NOW, busyNow)
+        assertTrue(busyNow!!.bnText.contains("ব্যস্ত আছেন"))
+        assertEquals("Sorry, the number you have dialed is busy now.", busyNow.enText)
+
+        val switchedOff = com.example.sip.SipErrorMapper.resolveCarrierAnnouncement(480, "Temporarily Unavailable")
+        assertEquals(com.example.sip.CarrierAnnouncement.SWITCHED_OFF, switchedOff)
+        assertEquals(com.example.sip.CarrierAnnouncement.SWITCHED_OFF, com.example.sip.SipErrorMapper.resolveCarrierAnnouncement(404, "Not Found"))
+        assertTrue(switchedOff!!.bnText.contains("বন্ধ রয়েছে"))
+        assertEquals("Sorry, the number you are trying to reach is currently switched off.", switchedOff.enText)
+    }
 }

@@ -239,7 +239,70 @@ data class SipDiagnosticEntry(
     val message: String
 )
 
+enum class CarrierAnnouncement(
+    val title: String,
+    val bnText: String,
+    val enText: String
+) {
+    ON_ANOTHER_CALL(
+        title = "Currently on another call",
+        bnText = "দুঃখিত, আপনি যাকে কল করেছেন, তিনি এই মুহূর্তে অন্য একটি কলে কথা বলছেন।",
+        enText = "Sorry, the number you have dialed is currently on another call."
+    ),
+    BUSY_NOW(
+        title = "Busy now",
+        bnText = "দুঃখিত, আপনি যাকে কল করেছেন, তিনি এই মুহূর্তে ব্যস্ত আছেন।",
+        enText = "Sorry, the number you have dialed is busy now."
+    ),
+    SWITCHED_OFF(
+        title = "Currently switched off",
+        bnText = "দুঃখিত, আপনি যাকে কল করেছেন, তার ফোনটি এই মুহূর্তে বন্ধ রয়েছে।",
+        enText = "Sorry, the number you are trying to reach is currently switched off."
+    )
+}
+
 object SipErrorMapper {
+    fun resolveCarrierAnnouncement(
+        code: Int,
+        reason: String? = null,
+        reasonHeaders: String = ""
+    ): CarrierAnnouncement? {
+        val combined = listOf(reason.orEmpty(), reasonHeaders).joinToString(" ").lowercase()
+        if (code == 182 ||
+            combined.contains("another call") ||
+            combined.contains("on-another-call") ||
+            combined.contains("in a call") ||
+            combined.contains("on a call") ||
+            combined.contains("call waiting")
+        ) {
+            return CarrierAnnouncement.ON_ANOTHER_CALL
+        }
+        if (code == 486 || code == 600 || code == 603 ||
+            combined.contains("busy") ||
+            combined.contains("decline") ||
+            combined.contains("cause=17") ||
+            combined.contains("cause=21")
+        ) {
+            return CarrierAnnouncement.BUSY_NOW
+        }
+        if (code == 480 || code == 404 || code == 408 || code == 410 || code == 503 || code == 504 ||
+            combined.contains("unavailable") ||
+            combined.contains("switched off") ||
+            combined.contains("offline") ||
+            combined.contains("not found") ||
+            combined.contains("unreachable") ||
+            combined.contains("absent") ||
+            combined.contains("timeout") ||
+            combined.contains("cause=18") ||
+            combined.contains("cause=19") ||
+            combined.contains("cause=20") ||
+            combined.contains("cause=27")
+        ) {
+            return CarrierAnnouncement.SWITCHED_OFF
+        }
+        return null
+    }
+
     fun describeStatusCode(code: Int, reason: String? = null): String {
         val detail = reason?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
         return when (code) {

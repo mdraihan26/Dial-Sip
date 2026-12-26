@@ -438,6 +438,8 @@ private fun DialSipRoot(
                 onSetDialpadTones = viewModel::setDialpadTonesEnabled,
                 onSetVibrate = viewModel::setVibrateOnRing,
                 onSetRingtone = viewModel::setRingtone,
+                onSetCarrierVoiceAlerts = viewModel::setCarrierVoiceAlertsEnabled,
+                onPreviewCarrierAnnouncement = viewModel::previewCarrierAnnouncement,
                 onBack = viewModel::closeSubScreen
             )
             return

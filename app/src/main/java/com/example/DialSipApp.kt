@@ -195,6 +195,9 @@ class DialSipApp : Application() {
                     is CallEvent.CallEnded -> {
                         audioController.exitInCallMode()
                         CallNotificationHelper.cancelCallNotification(this@DialSipApp)
+                        if (cachedPrefs.carrierVoiceAlertsEnabled && event.carrierAnnouncement != null) {
+                            audioController.speakCarrierAnnouncement(event.carrierAnnouncement)
+                        }
                         repository.logCall(
                             CallLogEntity(
                                 callId = event.session.callId,
@@ -215,6 +218,11 @@ class DialSipApp : Application() {
                                 name = event.session.remoteDisplayName,
                                 number = event.session.remoteNumber
                             )
+                        }
+                    }
+                    is CallEvent.CarrierNotice -> {
+                        if (cachedPrefs.carrierVoiceAlertsEnabled) {
+                            audioController.speakCarrierAnnouncement(event.announcement)
                         }
                     }
                     is CallEvent.ToastMessage -> {
@@ -272,6 +280,10 @@ class DialSipApp : Application() {
 
     fun playDialpadTone(digit: Char) {
         audioController.playDialpadTone(digit, cachedPrefs.dialpadTonesEnabled)
+    }
+
+    fun previewCarrierAnnouncement(announcement: com.example.sip.CarrierAnnouncement) {
+        audioController.speakCarrierAnnouncement(announcement)
     }
 
     fun toggleCallRecording() {

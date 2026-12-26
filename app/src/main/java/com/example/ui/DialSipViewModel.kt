@@ -222,9 +222,15 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
                 when (event) {
                     is CallEvent.ToastMessage -> _snackbarMessage.emit(event.message)
                     is CallEvent.CallEnded -> {
+                        event.carrierAnnouncement?.let { ann ->
+                            _snackbarMessage.emit("${ann.bnText}\n${ann.enText}")
+                        }
                         if (app.accountConfig.value.isConfigured || app.accountConfig.value.hasBalanceApi || app.accountConfig.value.hasCdrApi) {
                             refreshBalanceAndCdr(silent = true)
                         }
+                    }
+                    is CallEvent.CarrierNotice -> {
+                        _snackbarMessage.emit("${event.announcement.bnText}\n${event.announcement.enText}")
                     }
                     else -> Unit
                 }
@@ -849,6 +855,10 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     fun removeContactCallingCard(number: String) = viewModelScope.launch { app.preferencesRepository.removeContactCallingCard(number) }
     fun setContactRingtone(number: String, uri: String, name: String) =
         viewModelScope.launch { app.preferencesRepository.setContactRingtone(number, uri, name) }
+    fun setCarrierVoiceAlertsEnabled(enabled: Boolean) =
+        viewModelScope.launch { app.preferencesRepository.setCarrierVoiceAlertsEnabled(enabled) }
+    fun previewCarrierAnnouncement(announcement: com.example.sip.CarrierAnnouncement) =
+        app.previewCarrierAnnouncement(announcement)
 
     fun setBackgroundServiceEnabled(enabled: Boolean) {
         viewModelScope.launch {
