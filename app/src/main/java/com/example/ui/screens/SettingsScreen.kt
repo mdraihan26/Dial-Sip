@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -95,6 +96,7 @@ fun SettingsScreen(
     onSetLowDataMode: (Boolean) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onCheckForUpdates: () -> Unit,
+    onOpenHelpAndFeedback: () -> Unit = {},
     isSyncing: Boolean = false,
     contentPadding: PaddingValues
 ) {
@@ -529,7 +531,7 @@ fun SettingsScreen(
         item {
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Account & Diagnostics",
+                text = "Account & Support",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(start = 6.dp)
@@ -573,6 +575,15 @@ fun SettingsScreen(
                 subtitle = "Current version v${BuildConfig.VERSION_NAME} • Tap to check GitHub Releases",
                 tag = "settings_check_updates",
                 onClick = onCheckForUpdates
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                title = "Help & feedback",
+                subtitle = "Version info, SIP troubleshooting & send feedback",
+                tag = "settings_help_feedback",
+                onClick = onOpenHelpAndFeedback
             )
         }
     }

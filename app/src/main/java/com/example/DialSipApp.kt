@@ -146,9 +146,13 @@ class DialSipApp : Application() {
                             callerAnnouncementName = event.session.remoteDisplayName,
                             announceMode = cachedPrefs.callerIdAnnouncement
                         )
-                        CallNotificationHelper.showIncomingCallNotification(this@DialSipApp, event.session)
-                        val km = getSystemService(android.app.KeyguardManager::class.java)
-                        if (km?.isKeyguardLocked == true) {
+                        val lockedOrScreenOff = CallNotificationHelper.isDeviceLockedOrScreenOff(this@DialSipApp)
+                        CallNotificationHelper.showIncomingCallNotification(
+                            context = this@DialSipApp,
+                            session = event.session,
+                            allowFullScreenIntent = lockedOrScreenOff
+                        )
+                        if (lockedOrScreenOff) {
                             launchCallActivity()
                         }
                     }

@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.example.CallActivity
 import com.example.MainActivity
@@ -107,7 +109,19 @@ object CallNotificationHelper {
             .build()
     }
 
-    fun showIncomingCallNotification(context: Context, session: SipCallSession) {
+    fun isDeviceLockedOrScreenOff(context: Context): Boolean {
+        val km = context.getSystemService(KeyguardManager::class.java)
+        val pm = context.getSystemService(PowerManager::class.java)
+        val locked = km?.isKeyguardLocked == true || km?.isDeviceLocked == true
+        val screenOff = pm?.isInteractive == false
+        return locked || screenOff
+    }
+
+    fun showIncomingCallNotification(
+        context: Context,
+        session: SipCallSession,
+        allowFullScreenIntent: Boolean = isDeviceLockedOrScreenOff(context)
+    ) {
         if (lastIncomingNotifiedCallId == session.callId) return
         lastIncomingNotifiedCallId = session.callId
 
@@ -131,7 +145,11 @@ object CallNotificationHelper {
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText("Incoming SIP call • ${session.remoteNumber}")
-                .setFullScreenIntent(fullScreenPending, true)
+                .apply {
+                    if (allowFullScreenIntent) {
+                        setFullScreenIntent(fullScreenPending, true)
+                    }
+                }
                 .setContentIntent(fullScreenPending)
                 .setOngoing(true)
                 .setCategory(Notification.CATEGORY_CALL)
@@ -144,7 +162,11 @@ object CallNotificationHelper {
                 .setContentText("Incoming SIP call • ${session.remoteNumber}")
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setFullScreenIntent(fullScreenPending, true)
+                .apply {
+                    if (allowFullScreenIntent) {
+                        setFullScreenIntent(fullScreenPending, true)
+                    }
+                }
                 .setContentIntent(fullScreenPending)
                 .setOngoing(true)
                 .addAction(0, context.getString(R.string.action_decline), declinePending)
@@ -152,6 +174,35 @@ object CallNotificationHelper {
                 .build()
         }
         nm.notify(NOTIF_ID_CALL, notification)
+    }
+
+    /**
+     * Replaces the high-priority heads-up incoming call banner with a quiet low-importance
+     * notification once full-screen [CallActivity] is visible on the lock screen.
+     */
+    fun suppressIncomingHeadsUpInCallUi(context: Context, session: SipCallSession) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val callIntent = Intent(context, CallActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            context,
+            20,
+            callIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val title = if (session.isSpamFlagged) "Suspected spam • ${session.remoteDisplayName}" else session.remoteDisplayName
+        val quiet = NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText("Incoming SIP call • ${session.remoteNumber}")
+            .setContentIntent(contentPending)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .build()
+        nm.notify(NOTIF_ID_CALL, quiet)
     }
 
     fun showOngoingCallNotification(context: Context, session: SipCallSession) {

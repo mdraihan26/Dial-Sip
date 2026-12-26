@@ -535,26 +535,50 @@ private fun DialSipRoot(
     if (showHelpDialog) {
         AlertDialog(
             onDismissRequest = { showHelpDialog = false },
-            title = { Text("Dial Sip Help & Feedback") },
+            title = { Text("Help & feedback") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Version: v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
+                    Text("Dial Sip v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Provider: ${accountConfig.domain.ifBlank { "amarip.net" }} • SIP Status: ${regState.statusMessage}",
+                        "Provider: ${accountConfig.domain.ifBlank { "amarip.net" }} • Status: ${regState.statusMessage} (${networkTier.label})",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "For troubleshooting audio or call drops, inspect the live SIP signaling log in Network & SIP Diagnostics.",
+                        "Need help or found an issue? Send feedback directly or review live SIP logs for troubleshooting.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    TextButton(
+                        onClick = {
+                            showHelpDialog = false
+                            viewModel.openSubScreen(SubScreen.Diagnostics)
+                        },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                    ) {
+                        Text("View SIP signaling logs")
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     showHelpDialog = false
-                    viewModel.openSubScreen(SubScreen.Diagnostics)
-                }) { Text("Open Diagnostics") }
+                    val body = buildString {
+                        appendLine("App: Dial Sip v${BuildConfig.VERSION_NAME}")
+                        appendLine("Provider: ${accountConfig.domain.ifBlank { "amarip.net" }}")
+                        appendLine("Status: ${regState.statusMessage}")
+                        appendLine("Network: ${networkTier.label}")
+                        regState.rttMs?.let { appendLine("SIP RTT: ${it} ms") }
+                        appendLine("\nDescribe your issue or feedback:")
+                    }
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Dial Sip v${BuildConfig.VERSION_NAME} Feedback")
+                        putExtra(Intent.EXTRA_TEXT, body)
+                    }
+                    runCatching {
+                        context.startActivity(Intent.createChooser(shareIntent, "Send feedback"))
+                    }
+                }) { Text("Send feedback") }
             },
             dismissButton = {
                 TextButton(onClick = { showHelpDialog = false }) { Text("Close") }
@@ -864,6 +888,7 @@ private fun DialSipRoot(
                             onSetLowDataMode = viewModel::setLowDataMode,
                             onSetThemeMode = viewModel::setThemeMode,
                             onCheckForUpdates = { viewModel.checkForAppUpdate(silent = false) },
+                            onOpenHelpAndFeedback = { showHelpDialog = true },
                             isSyncing = isSyncing,
                             contentPadding = innerPadding
                         )

@@ -28,9 +28,12 @@ class CallActivity : ComponentActivity() {
             val routes by app.audioController.availableRoutes.collectAsStateWithLifecycle()
             val nearEar by app.audioController.isNearEar.collectAsStateWithLifecycle()
 
-            LaunchedEffect(call) {
-                if (call == null || call?.isLive == false) {
+            LaunchedEffect(call?.callId, call?.state) {
+                val active = call
+                if (active == null || !active.isLive) {
                     finish()
+                } else if (active.state == com.example.sip.SipCallState.INCOMING_RINGING) {
+                    com.example.service.CallNotificationHelper.suppressIncomingHeadsUpInCallUi(this@CallActivity, active)
                 }
             }
 
