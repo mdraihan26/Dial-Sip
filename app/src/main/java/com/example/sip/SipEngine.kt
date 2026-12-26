@@ -38,11 +38,14 @@ sealed class CallEvent {
 class SipEngine(
     private val isBlockedCheck: (String) -> Boolean = { false },
     private val isSpamCheck: (String) -> Boolean = { false },
-    private val resolveContactName: (String) -> String? = { null }
+    private val resolveContactName: (String) -> String? = { null },
+    private val isSpamFilterCheck: (String) -> Boolean = { false },
+    private val noiseReductionProvider: () -> Boolean = { true }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cseqGen = AtomicInteger(1)
     private val seenIncomingCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val recentlyRejectedCallResponses = ConcurrentHashMap<String, Pair<Long, SipCallSession>>()
 
     private var currentConfig: SipAccountConfig = SipAccountConfig()
     private var currentNetworkTier: NetworkTier = NetworkTier.WIFI
@@ -352,13 +355,13 @@ class SipEngine(
     fun declineWaitingCall() {
         val waiting = _waitingCall.value ?: return
         scope.launch {
-            sendSimpleResponse(waiting, 486, "Subscriber Busy - Byasto ache")
+            sendBusyHere(waiting)
             _events.emit(
                 CallEvent.CallEnded(
                     session = waiting.copy(state = SipCallState.ENDED),
                     outcome = "REJECTED",
                     durationSec = 0,
-                    reason = "Subscriber busy"
+                    reason = "Busy Here (Q.850 #17)"
                 )
             )
             _waitingCall.value = null
@@ -371,8 +374,8 @@ class SipEngine(
         scope.launch {
             when {
                 call.direction == SipCallDirection.INCOMING && call.state == SipCallState.INCOMING_RINGING -> {
-                    sendSimpleResponse(call, 486, "Subscriber Busy - Byasto ache")
-                    finishActiveCall(outcome = "REJECTED", reason = "Call declined - Subscriber busy")
+                    sendBusyHere(call)
+                    finishActiveCall(outcome = "REJECTED", reason = "Declined (486 Busy Here)")
                 }
                 call.direction == SipCallDirection.OUTGOING &&
                     (call.state == SipCallState.DIALING || call.state == SipCallState.OUTGOING_RINGING) -> {
@@ -1002,6 +1005,15 @@ class SipEngine(
 
     private suspend fun handleIncomingInvite(msg: SipMessage) {
         val callId = msg.callId
+        val now = System.currentTimeMillis()
+        recentlyRejectedCallResponses.entries.removeIf { now - it.value.first > 15_000L }
+
+        // If we just rejected this Call-ID, immediately reply 486 Busy Here to UDP INVITE retransmits
+        recentlyRejectedCallResponses[callId]?.let { (_, rejectedSession) ->
+            sendBusyHere(rejectedSession)
+            return
+        }
+
         // Prevent duplicate notifications from SIP UDP INVITE retransmissions
         if (seenIncomingCallIds.contains(callId)) {
             val active = _activeCall.value
@@ -1045,23 +1057,36 @@ class SipEngine(
         val remoteHeaderName = SipMessage.extractDisplayName(msg.from)
         val resolvedName = resolveContactName(remoteNum) ?: remoteHeaderName.ifBlank { remoteNum }
 
-        // Automatically reject blocked numbers immediately
-        if (isBlockedCheck(remoteNum)) {
-            SipLogger.warn("SIP", "Auto-rejecting blocked number $remoteNum")
-            sendResponseForRequest(msg, 603, "Decline")
+        val blocked = isBlockedCheck(remoteNum)
+        val spamFlagged = isSpamCheck(remoteNum)
+        val spamFiltered = spamFlagged && isSpamFilterCheck(remoteNum)
+
+        // Automatically reject blocked or filtered-spam numbers immediately with carrier busy signal
+        if (blocked || spamFiltered) {
+            val reasonLabel = if (blocked) "Blocked number" else "Spam call filtered"
+            SipLogger.warn("SIP", "Auto-rejecting ($reasonLabel) $remoteNum with 486 Busy Here")
+            val localTag = SipMessage.generateToken(6)
+            val rejectedSession = SipCallSession(
+                callId = callId,
+                remoteUri = remoteUri,
+                remoteNumber = remoteNum,
+                remoteDisplayName = resolvedName,
+                direction = SipCallDirection.INCOMING,
+                state = SipCallState.ENDED,
+                localTag = localTag,
+                isSpamFlagged = spamFlagged,
+                inviteCSeq = msg.cSeqNumber,
+                inviteFromHeader = msg.from,
+                inviteToHeader = msg.to,
+                inviteViaHeaders = msg.viaList
+            )
+            sendBusyHere(rejectedSession)
             _events.emit(
                 CallEvent.CallEnded(
-                    session = SipCallSession(
-                        callId = callId,
-                        remoteUri = remoteUri,
-                        remoteNumber = remoteNum,
-                        remoteDisplayName = resolvedName,
-                        direction = SipCallDirection.INCOMING,
-                        state = SipCallState.ENDED
-                    ),
+                    session = rejectedSession,
                     outcome = "REJECTED",
                     durationSec = 0,
-                    reason = "Blocked number"
+                    reason = reasonLabel
                 )
             )
             return
@@ -1156,7 +1181,8 @@ class SipEngine(
             host = session.remoteRtpHost,
             port = session.remoteRtpPort,
             negotiatedPt = session.negotiatedPt,
-            telephoneEventPt = session.dtmfPt
+            telephoneEventPt = session.dtmfPt,
+            noiseReductionEnabled = noiseReductionProvider()
         ).onFailure { err ->
             SipLogger.error("RTP", "Failed to start RTP: ${err.message}")
         }
@@ -1214,20 +1240,34 @@ class SipEngine(
         client.send(req)
     }
 
-    private suspend fun sendSimpleResponse(call: SipCallSession, code: Int, reason: String) {
-        val client = transportClient ?: return
-        val headers = mutableListOf<Pair<String, String>>()
-        call.inviteViaHeaders.forEach { headers.add("Via" to it) }
-        headers.add("From" to call.inviteFromHeader)
-        headers.add("To" to if (call.inviteToHeader.contains("tag=")) call.inviteToHeader else "${call.inviteToHeader};tag=${call.localTag}")
-        headers.add("Call-ID" to call.callId)
-        headers.add("CSeq" to "${call.inviteCSeq} INVITE")
-        headers.add("User-Agent" to USER_AGENT)
-        SipLogger.tx("SIP", "$code $reason (Call-ID=${call.callId.take(14)})")
-        client.send(SipMessage.formatResponse(code, reason, headers))
+    private suspend fun sendBusyHere(call: SipCallSession) {
+        recentlyRejectedCallResponses[call.callId] = System.currentTimeMillis() to call
+        sendSimpleResponse(
+            call = call,
+            code = 486,
+            reason = "Busy Here",
+            extraHeaders = BUSY_REASON_HEADERS
+        )
     }
 
-    private suspend fun sendResponseForRequest(msg: SipMessage, code: Int, reason: String) {
+    private suspend fun sendSimpleResponse(
+        call: SipCallSession,
+        code: Int,
+        reason: String,
+        extraHeaders: List<Pair<String, String>> = emptyList()
+    ) {
+        val client = transportClient ?: return
+        val raw = buildSessionResponse(call, code, reason, extraHeaders)
+        SipLogger.tx("SIP", "$code $reason (Call-ID=${call.callId.take(14)})")
+        client.send(raw)
+    }
+
+    private suspend fun sendResponseForRequest(
+        msg: SipMessage,
+        code: Int,
+        reason: String,
+        extraHeaders: List<Pair<String, String>> = emptyList()
+    ) {
         val client = transportClient ?: return
         val headers = msg.viaList.map { "Via" to it } + listOf(
             "From" to msg.from,
@@ -1235,7 +1275,7 @@ class SipEngine(
             "Call-ID" to msg.callId,
             "CSeq" to msg.cSeqRaw,
             "User-Agent" to USER_AGENT
-        )
+        ) + extraHeaders
         client.send(SipMessage.formatResponse(code, reason, headers))
     }
 
@@ -1382,6 +1422,31 @@ class SipEngine(
     companion object {
         private const val USER_AGENT = "DialSip-Android/1.0"
         private const val ALLOW_HEADER = "INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY"
+        val BUSY_REASON_HEADERS: List<Pair<String, String>> = listOf(
+            "Reason" to "Q.850;cause=17;text=\"User busy\"",
+            "Reason" to "SIP;cause=486;text=\"Busy Here\"",
+            "X-Asterisk-HangupCauseCode" to "17"
+        )
+
+        fun buildSessionResponse(
+            call: SipCallSession,
+            code: Int,
+            reason: String,
+            extraHeaders: List<Pair<String, String>> = emptyList()
+        ): String {
+            val headers = mutableListOf<Pair<String, String>>()
+            call.inviteViaHeaders.forEach { headers.add("Via" to it) }
+            headers.add("From" to call.inviteFromHeader)
+            headers.add(
+                "To" to if (call.inviteToHeader.contains("tag=")) call.inviteToHeader
+                else "${call.inviteToHeader};tag=${call.localTag}"
+            )
+            headers.add("Call-ID" to call.callId)
+            headers.add("CSeq" to "${call.inviteCSeq} INVITE")
+            headers.add("User-Agent" to USER_AGENT)
+            headers.addAll(extraHeaders)
+            return SipMessage.formatResponse(code, reason, headers)
+        }
 
         fun normalizeDialTarget(input: String): String {
             return input.trim().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")

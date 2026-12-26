@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateState
 import com.example.data.BillingCdrClient
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -136,5 +137,44 @@ class ExampleRobolectricTest {
         assertEquals("+8801742685319", snap.cdrs[0].source)
         assertEquals(15, snap.cdrs[0].billSec)
         assertEquals("ANSWERED", snap.cdrs[0].disposition)
+    }
+
+    @Test
+    fun `PreferencesRepository persists Google Phone settings and Calling Card entries`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = com.example.data.PreferencesRepository(context)
+        repo.setDialpadTonesEnabled(true)
+        repo.setFilterSpamCalls(true)
+        repo.setIncomingCallGesture(com.example.data.IncomingCallGesture.SINGLE_TAP)
+        repo.setFlipToSilence(true)
+        repo.setCallerIdAnnouncement(com.example.data.CallerIdAnnouncementMode.HEADSET_ONLY)
+        repo.setTtyMode(com.example.data.TtyMode.FULL)
+        repo.setHearingAidsEnabled(true)
+        repo.setRttCallEnabled(true)
+        repo.setNoiseReductionEnabled(false)
+        repo.setDisplayOptions(sortByFirstName = false, firstNameFirst = false)
+        repo.saveContactCallingCard(
+            com.example.data.ContactCallingCard(
+                number = "01742685319",
+                displayName = "Raihan",
+                photoUri = "file:///data/user/0/com.example/files/calling_cards/test.jpg"
+            )
+        )
+        repo.setContactRingtone("01742685319", "content://settings/system/ringtone", "Zen")
+
+        val loaded = repo.preferences.first()
+        assertEquals(true, loaded.dialpadTonesEnabled)
+        assertEquals(true, loaded.filterSpamCalls)
+        assertEquals(com.example.data.IncomingCallGesture.SINGLE_TAP, loaded.incomingCallGesture)
+        assertEquals(true, loaded.flipToSilenceEnabled)
+        assertEquals(com.example.data.CallerIdAnnouncementMode.HEADSET_ONLY, loaded.callerIdAnnouncement)
+        assertEquals(com.example.data.TtyMode.FULL, loaded.ttyMode)
+        assertEquals(true, loaded.hearingAidsEnabled)
+        assertEquals(true, loaded.rttCallEnabled)
+        assertEquals(false, loaded.noiseReductionEnabled)
+        assertEquals(false, loaded.sortByFirstName)
+        assertEquals(false, loaded.nameFormatFirstNameFirst)
+        assertEquals("Raihan", loaded.contactCallingCards["01742685319"]?.displayName)
+        assertEquals("Zen", loaded.contactRingtones["01742685319"]?.second)
     }
 }

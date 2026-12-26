@@ -20,17 +20,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -378,13 +389,153 @@ fun SettingsScreen(
         item {
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "More Settings",
+                text = "Call Assist",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(start = 6.dp)
             )
         }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.Shield,
+                title = "Caller ID & spam",
+                subtitle = buildString {
+                    append(if (preferences.spamWarningEnabled) "Caller ID on" else "Caller ID off")
+                    if (preferences.filterSpamCalls) append(" • Filter spam on")
+                },
+                tag = "settings_caller_id_spam",
+                onClick = { onOpenSubScreen(SubScreen.CallerIdAndSpam) }
+            )
+        }
 
+        item {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "General",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.AccessibilityNew,
+                title = "Accessibility",
+                subtitle = "${preferences.ttyMode.label} • Noise reduction ${if (preferences.noiseReductionEnabled) "on" else "off"}",
+                tag = "settings_accessibility",
+                onClick = { onOpenSubScreen(SubScreen.Accessibility) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.Block,
+                title = "Blocked numbers",
+                subtitle = "$blockedCount blocked • Tap to manage",
+                tag = "settings_blocked_spam",
+                onClick = { onOpenSubScreen(SubScreen.BlockedAndSpam) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.PhoneInTalk,
+                title = "Calling accounts",
+                subtitle = if (hasAccount) "${accountConfig.username}@${accountConfig.domain}" else "Configure amarip.net SIP account",
+                tag = "settings_calling_accounts",
+                onClick = { onOpenSubScreen(SubScreen.SipAccount) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.FiberManualRecord,
+                title = "Call recording",
+                subtitle = if (preferences.autoRecordCalls) "Auto-record active • Manage recordings" else "Record SIP calls & listen back",
+                tag = "settings_call_recording",
+                onClick = { onOpenSubScreen(SubScreen.CallRecording) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.SortByAlpha,
+                title = "Display options",
+                subtitle = "${if (preferences.sortByFirstName) "Sort by first name" else "Sort by last name"} • ${preferences.themeMode.label} theme",
+                tag = "settings_display_options",
+                onClick = { onOpenSubScreen(SubScreen.DisplayOptions) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.Swipe,
+                title = "Incoming call gesture",
+                subtitle = preferences.incomingCallGesture.label,
+                tag = "settings_incoming_gesture",
+                onClick = { onOpenSubScreen(SubScreen.IncomingCallGesture) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.VolumeUp,
+                title = "Sounds and vibration",
+                subtitle = "Dial pad tones ${if (preferences.dialpadTonesEnabled) "on" else "off"} • ${preferences.customRingtoneName}",
+                tag = "settings_sounds_vibration",
+                onClick = { onOpenSubScreen(SubScreen.AppearanceAndSound) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.MusicNote,
+                title = "Contact ringtones",
+                subtitle = if (preferences.contactRingtones.isEmpty()) "Set custom ringtones per contact" else "${preferences.contactRingtones.size} custom contact ringtone(s)",
+                tag = "settings_contact_ringtones",
+                onClick = { onOpenSubScreen(SubScreen.ContactRingtones) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.Badge,
+                title = "Calling card",
+                subtitle = "${preferences.contactCallingCards.size} contact card(s) • ${preferences.callingCardVisibility.label}",
+                tag = "settings_calling_card",
+                onClick = { onOpenSubScreen(SubScreen.CallingCard) }
+            )
+        }
+
+        item {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Advanced",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.RecordVoiceOver,
+                title = "Caller ID announcement",
+                subtitle = preferences.callerIdAnnouncement.label,
+                tag = "settings_caller_id_announcement",
+                onClick = { onOpenSubScreen(SubScreen.CallerIdAnnouncement) }
+            )
+        }
+        item {
+            SettingsRow(
+                icon = Icons.Rounded.ScreenRotation,
+                title = "Flip To Silence",
+                subtitle = if (preferences.flipToSilenceEnabled) "On • Place phone face down to silence" else "Off",
+                tag = "settings_flip_to_silence",
+                onClick = { onOpenSubScreen(SubScreen.FlipToSilence) }
+            )
+        }
+
+        item {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Account & Diagnostics",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
         item {
             SettingsRow(
                 icon = Icons.Rounded.AccountBalanceWallet,
@@ -405,15 +556,6 @@ fun SettingsScreen(
                 subtitle = if (preferences.backgroundServiceEnabled) "Foreground service enabled" else "Background listener paused",
                 tag = "settings_background_permissions",
                 onClick = { onOpenSubScreen(SubScreen.BackgroundAndPermissions) }
-            )
-        }
-        item {
-            SettingsRow(
-                icon = Icons.Rounded.Block,
-                title = "Blocked Numbers & Spam",
-                subtitle = "$blockedCount blocked • Spam warnings ${if (preferences.spamWarningEnabled) "on" else "off"}",
-                tag = "settings_blocked_spam",
-                onClick = { onOpenSubScreen(SubScreen.BlockedAndSpam) }
             )
         }
         item {

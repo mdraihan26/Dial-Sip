@@ -62,6 +62,8 @@ import com.example.ui.theme.CallGreen
 fun ContactsScreen(
     contacts: List<LocalContactEntity>,
     searchQuery: String,
+    sortByFirstName: Boolean = true,
+    nameFormatFirstNameFirst: Boolean = true,
     onCall: (String) -> Unit,
     onToggleFavorite: (Long, Boolean) -> Unit,
     onAddContact: (name: String, number: String, label: String, photoUri: String?, isFav: Boolean) -> Unit,
@@ -78,8 +80,17 @@ fun ContactsScreen(
         if (granted) onSyncContacts()
     }
 
-    val filtered = remember(contacts, searchQuery) {
-        contacts.filter { T9Search.matches(searchQuery, it.name, it.number) }
+    val filtered = remember(contacts, searchQuery, sortByFirstName) {
+        contacts
+            .filter { T9Search.matches(searchQuery, it.name, it.number) }
+            .sortedWith(
+                compareByDescending<LocalContactEntity> { it.isFavorite }
+                    .thenBy { contact ->
+                        val parts = contact.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                        if (!sortByFirstName && parts.size > 1) parts.last().lowercase()
+                        else contact.name.lowercase()
+                    }
+            )
     }
 
     LazyColumn(
@@ -147,6 +158,12 @@ fun ContactsScreen(
             }
         } else {
             items(filtered, key = { it.id }) { contact ->
+                val formattedName = remember(contact.name, nameFormatFirstNameFirst) {
+                    val parts = contact.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    if (!nameFormatFirstNameFirst && parts.size > 1) {
+                        "${parts.last()}, ${parts.dropLast(1).joinToString(" ")}"
+                    } else contact.name
+                }
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -164,7 +181,7 @@ fun ContactsScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = contact.name,
+                                text = formattedName,
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis

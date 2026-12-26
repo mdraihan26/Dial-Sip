@@ -84,7 +84,13 @@ class DialSipApp : Application() {
             isSpamCheck = { num ->
                 cachedPrefs.spamWarningEnabled && cachedSpamNumbers.contains(DialSipRepository.normalizeNumber(num))
             },
-            resolveContactName = { num -> cachedContactNames[DialSipRepository.normalizeNumber(num)] }
+            resolveContactName = { num ->
+                val norm = DialSipRepository.normalizeNumber(num)
+                cachedPrefs.contactCallingCards[norm]?.displayName?.takeIf { it.isNotBlank() }
+                    ?: cachedContactNames[norm]
+            },
+            isSpamFilterCheck = { cachedPrefs.spamWarningEnabled && cachedPrefs.filterSpamCalls },
+            noiseReductionProvider = { cachedPrefs.noiseReductionEnabled }
         )
 
         networkMonitor = NetworkAndSimMonitor(this) { tier, changed ->
@@ -121,6 +127,7 @@ class DialSipApp : Application() {
         appScope.launch {
             preferencesRepository.preferences.collect { prefs ->
                 cachedPrefs = prefs
+                audioController.applyHearingAidCompatibility(prefs.hearingAidsEnabled)
             }
         }
     }
@@ -130,7 +137,15 @@ class DialSipApp : Application() {
             sipEngine.events.collect { event ->
                 when (event) {
                     is CallEvent.IncomingCall -> {
-                        audioController.startRinging(cachedPrefs.customRingtoneUri, cachedPrefs.vibrateOnRing)
+                        val normNum = DialSipRepository.normalizeNumber(event.session.remoteNumber)
+                        val customContactRing = cachedPrefs.contactRingtones[normNum]?.first
+                        audioController.startRinging(
+                            customUri = customContactRing ?: cachedPrefs.customRingtoneUri,
+                            vibrate = cachedPrefs.vibrateOnRing,
+                            flipToSilenceEnabled = cachedPrefs.flipToSilenceEnabled,
+                            callerAnnouncementName = event.session.remoteDisplayName,
+                            announceMode = cachedPrefs.callerIdAnnouncement
+                        )
                         CallNotificationHelper.showIncomingCallNotification(this@DialSipApp, event.session)
                         val km = getSystemService(android.app.KeyguardManager::class.java)
                         if (km?.isKeyguardLocked == true) {
@@ -155,6 +170,13 @@ class DialSipApp : Application() {
                                     autoSpeaker = cachedPrefs.autoSpeakerWhenHorizontal
                                 )
                                 CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
+                                if (event.session.state == SipCallState.ACTIVE &&
+                                    cachedPrefs.autoRecordCalls &&
+                                    cachedPrefs.recordConsentAccepted &&
+                                    !event.session.isRecording
+                                ) {
+                                    toggleCallRecording()
+                                }
                             }
                             SipCallState.ON_HOLD -> {
                                 CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
@@ -242,6 +264,10 @@ class DialSipApp : Application() {
     fun setAudioRoute(route: AudioRoute) {
         audioController.setAudioRoute(route)
         sipEngine.setAudioRoute(route)
+    }
+
+    fun playDialpadTone(digit: Char) {
+        audioController.playDialpadTone(digit, cachedPrefs.dialpadTonesEnabled)
     }
 
     fun toggleCallRecording() {

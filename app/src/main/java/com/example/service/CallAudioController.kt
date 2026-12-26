@@ -10,21 +10,26 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
+import com.example.data.CallerIdAnnouncementMode
 import com.example.sip.AudioRoute
 import com.example.sip.SipLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 
 /**
- * Manages real voice-call AudioManager routing (Earpiece, Speaker, Bluetooth),
- * incoming ringtone/vibration playback, and proximity sensor screen-off behavior.
+ * Manages voice-call AudioManager routing (Earpiece, Speaker, Bluetooth),
+ * Hearing Aid Compatibility (HAC), dialpad DTMF keytones, incoming ringtone/vibration,
+ * Flip-to-Silence sensor silencing, TTS Caller ID announcement, and proximity sensor.
  */
 class CallAudioController(private val context: Context) : SensorEventListener {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -34,8 +39,16 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
     private var ringtone: Ringtone? = null
+    private var toneGenerator: ToneGenerator? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var pendingAnnouncement: String? = null
     private var proximityWakeLock: PowerManager.WakeLock? = null
+
     private var isAutoSpeakerEnabled = false
+    private var isRingingActive = false
+    private var flipToSilenceArmed = false
+    private var seenNonFaceDownReading = false
     private var currentRoute = AudioRoute.EARPIECE
 
     private val _availableRoutes = MutableStateFlow(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER))
@@ -51,8 +64,68 @@ class CallAudioController(private val context: Context) : SensorEventListener {
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
 
-    fun startRinging(customUri: String, vibrate: Boolean) {
+    fun playDialpadTone(digit: Char, enabled: Boolean) {
+        if (!enabled) return
+        if (audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        val toneType = when (digit) {
+            '0' -> ToneGenerator.TONE_DTMF_0
+            '1' -> ToneGenerator.TONE_DTMF_1
+            '2' -> ToneGenerator.TONE_DTMF_2
+            '3' -> ToneGenerator.TONE_DTMF_3
+            '4' -> ToneGenerator.TONE_DTMF_4
+            '5' -> ToneGenerator.TONE_DTMF_5
+            '6' -> ToneGenerator.TONE_DTMF_6
+            '7' -> ToneGenerator.TONE_DTMF_7
+            '8' -> ToneGenerator.TONE_DTMF_8
+            '9' -> ToneGenerator.TONE_DTMF_9
+            '*' -> ToneGenerator.TONE_DTMF_S
+            '#' -> ToneGenerator.TONE_DTMF_P
+            'A', 'a' -> ToneGenerator.TONE_DTMF_A
+            'B', 'b' -> ToneGenerator.TONE_DTMF_B
+            'C', 'c' -> ToneGenerator.TONE_DTMF_C
+            'D', 'd' -> ToneGenerator.TONE_DTMF_D
+            else -> return
+        }
+        runCatching {
+            val gen = toneGenerator ?: ToneGenerator(AudioManager.STREAM_DTMF, 72).also { toneGenerator = it }
+            gen.startTone(toneType, 95)
+        }.onFailure {
+            runCatching { toneGenerator?.release() }
+            toneGenerator = null
+        }
+    }
+
+    fun applyHearingAidCompatibility(enabled: Boolean) {
+        runCatching {
+            audioManager.setParameters(if (enabled) "HACSetting=ON" else "HACSetting=OFF")
+        }
+    }
+
+    fun isHeadsetConnected(): Boolean {
+        return runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+        }.getOrDefault(false)
+    }
+
+    fun startRinging(
+        customUri: String,
+        vibrate: Boolean,
+        flipToSilenceEnabled: Boolean = false,
+        callerAnnouncementName: String = "",
+        announceMode: CallerIdAnnouncementMode = CallerIdAnnouncementMode.NEVER
+    ) {
         stopRinging()
+        isRingingActive = true
+        flipToSilenceArmed = flipToSilenceEnabled && accelSensor != null
+        seenNonFaceDownReading = false
+
         runCatching {
             val uri = customUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
@@ -79,12 +152,58 @@ class CallAudioController(private val context: Context) : SensorEventListener {
                 }
             }
         }
+
+        if (flipToSilenceArmed && accelSensor != null) {
+            runCatching {
+                sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
+            }
+        }
+
+        val shouldAnnounce = when (announceMode) {
+            CallerIdAnnouncementMode.ALWAYS -> true
+            CallerIdAnnouncementMode.HEADSET_ONLY -> isHeadsetConnected()
+            CallerIdAnnouncementMode.NEVER -> false
+        }
+        if (shouldAnnounce && callerAnnouncementName.isNotBlank()) {
+            speakCallerAnnouncement("Incoming call from $callerAnnouncementName")
+        }
+    }
+
+    private fun speakCallerAnnouncement(phrase: String) {
+        runCatching {
+            if (tts == null) {
+                pendingAnnouncement = phrase
+                tts = TextToSpeech(context.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        ttsReady = true
+                        runCatching { tts?.language = Locale.getDefault() }
+                        val pending = pendingAnnouncement
+                        pendingAnnouncement = null
+                        if (isRingingActive && !pending.isNullOrBlank()) {
+                            tts?.speak(pending, TextToSpeech.QUEUE_FLUSH, null, "caller_id_announce")
+                        }
+                    }
+                }
+            } else if (ttsReady) {
+                tts?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "caller_id_announce")
+            } else {
+                pendingAnnouncement = phrase
+            }
+        }
     }
 
     fun stopRinging() {
+        isRingingActive = false
+        flipToSilenceArmed = false
+        seenNonFaceDownReading = false
+        pendingAnnouncement = null
         runCatching { ringtone?.stop() }
         ringtone = null
         runCatching { vibrator?.cancel() }
+        runCatching { tts?.stop() }
+        if (!isAutoSpeakerEnabled) {
+            runCatching { accelSensor?.let { sensorManager.unregisterListener(this, it) } }
+        }
     }
 
     fun refreshAvailableRoutes() {
@@ -175,6 +294,7 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     }
 
     fun exitInCallMode() {
+        isAutoSpeakerEnabled = false
         stopRinging()
         runCatching { sensorManager.unregisterListener(this) }
         _isNearEar.value = false
@@ -206,8 +326,18 @@ class CallAudioController(private val context: Context) : SensorEventListener {
                 _isNearEar.value = near
             }
             Sensor.TYPE_ACCELEROMETER -> {
+                val rawZ = event.values.getOrNull(2) ?: 0f
+                if (isRingingActive && flipToSilenceArmed) {
+                    if (rawZ > -4.0f) {
+                        seenNonFaceDownReading = true
+                    } else if (seenNonFaceDownReading && rawZ < -8.2f) {
+                        SipLogger.info("AUDIO", "Flip-to-silence triggered (z=$rawZ)")
+                        stopRinging()
+                        return
+                    }
+                }
                 if (isAutoSpeakerEnabled && currentRoute != AudioRoute.BLUETOOTH) {
-                    val z = kotlin.math.abs(event.values.getOrNull(2) ?: 0f)
+                    val z = kotlin.math.abs(rawZ)
                     val flat = z > 8.7f
                     if (flat && currentRoute == AudioRoute.EARPIECE && !_isNearEar.value) {
                         setAudioRoute(AudioRoute.SPEAKER)

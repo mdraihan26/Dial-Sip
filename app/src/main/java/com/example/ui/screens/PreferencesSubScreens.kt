@@ -163,6 +163,7 @@ fun AudioAndCodecsScreen(
 fun AppearanceAndSoundScreen(
     preferences: AppPreferences,
     onSetTheme: (ThemeMode) -> Unit,
+    onSetDialpadTones: (Boolean) -> Unit,
     onSetVibrate: (Boolean) -> Unit,
     onSetRingtone: (uri: String, name: String) -> Unit,
     onBack: () -> Unit
@@ -192,7 +193,7 @@ fun AppearanceAndSoundScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Appearance & Sound") },
+                title = { Text("Sounds and vibration") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back))
@@ -237,7 +238,15 @@ fun AppearanceAndSoundScreen(
             }
             item {
                 Spacer(Modifier.height(4.dp))
-                Text("Ringtone & Vibration", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text("Dialpad & Ringtone", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
+            item {
+                ToggleCard(
+                    title = "Dial pad tones",
+                    subtitle = "Play Google Phone DTMF keytones when dialing numbers.",
+                    checked = preferences.dialpadTonesEnabled,
+                    onCheckedChange = onSetDialpadTones
+                )
             }
             item {
                 Surface(
@@ -265,7 +274,7 @@ fun AppearanceAndSoundScreen(
                         Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text("Custom ringtone", style = MaterialTheme.typography.titleSmall)
+                            Text("Phone ringtone", style = MaterialTheme.typography.titleSmall)
                             Text(preferences.customRingtoneName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }

@@ -5,6 +5,14 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.DialSipApp
+import android.media.MediaPlayer
+import android.net.Uri
+import com.example.data.CallerIdAnnouncementMode
+import com.example.data.CallingCardVisibility
+import com.example.data.ContactCallingCard
+import com.example.data.IncomingCallGesture
+import com.example.data.TtyMode
+import java.io.File
 import com.example.data.AppPreferences
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateState
@@ -32,6 +40,7 @@ import com.example.sip.SipLogger
 import com.example.sip.SipRegistrationState
 import com.example.ui.components.CodecMode
 import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -44,6 +53,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppTab(val label: String) {
     RECENTS("Recents"),
@@ -61,11 +71,22 @@ sealed class SubScreen {
     data object Statistics : SubScreen()
     data object AppearanceAndSound : SubScreen()
     data object BackgroundAndPermissions : SubScreen()
+    data object CallerIdAndSpam : SubScreen()
+    data object Accessibility : SubScreen()
+    data object CallRecording : SubScreen()
+    data object DisplayOptions : SubScreen()
+    data object IncomingCallGesture : SubScreen()
+    data object ContactRingtones : SubScreen()
+    data object CallingCard : SubScreen()
+    data object CallerIdAnnouncement : SubScreen()
+    data object FlipToSilence : SubScreen()
 }
 
 enum class CallHistoryFilter(val label: String) {
     ALL("All"),
     CDR("CDR"),
+    SPAM("Spam"),
+    RECORDINGS("Recordings"),
     MISSED("Missed"),
     INCOMING("Incoming"),
     OUTGOING("Outgoing"),
@@ -154,6 +175,10 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
 
     private val _headlessPortalSyncUrl = MutableStateFlow<String?>(null)
     val headlessPortalSyncUrl: StateFlow<String?> = _headlessPortalSyncUrl.asStateFlow()
+
+    private val _playingRecordingPath = MutableStateFlow<String?>(null)
+    val playingRecordingPath: StateFlow<String?> = _playingRecordingPath.asStateFlow()
+    private var recordingPlayer: MediaPlayer? = null
 
     private var lastUpdateCheckMs: Long = 0L
     private var lastHeadlessAttemptMs: Long = 0L
@@ -320,8 +345,11 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun appendDialChar(ch: String) {
+        ch.firstOrNull()?.let { app.playDialpadTone(it) }
         _dialInput.value = _dialInput.value + ch
     }
+
+    fun playDialpadTone(digit: Char) = app.playDialpadTone(digit)
 
     fun backspaceDialChar() {
         if (_dialInput.value.isNotEmpty()) {
@@ -696,7 +724,10 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     fun toggleMute() = app.sipEngine.toggleMute()
     fun toggleHold() = app.sipEngine.toggleHold()
     fun setAudioRoute(route: AudioRoute) = app.setAudioRoute(route)
-    fun sendDtmf(digit: Char) = app.sipEngine.sendDtmf(digit)
+    fun sendDtmf(digit: Char) {
+        app.playDialpadTone(digit)
+        app.sipEngine.sendDtmf(digit)
+    }
     fun answerWaitingAndHold() = app.sipEngine.answerWaitingCallAndHoldCurrent()
     fun declineWaiting() = app.sipEngine.declineWaitingCall()
 
@@ -713,15 +744,100 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
         app.toggleCallRecording()
     }
 
+    fun togglePlaybackRecording(path: String) {
+        val current = _playingRecordingPath.value
+        stopRecordingPlayback()
+        if (current == path) return
+        val file = File(path)
+        if (!file.exists()) {
+            viewModelScope.launch { _snackbarMessage.emit("Recording file not found") }
+            return
+        }
+        runCatching {
+            val player = MediaPlayer().apply {
+                setDataSource(path)
+                prepare()
+                setOnCompletionListener {
+                    _playingRecordingPath.value = null
+                    runCatching { release() }
+                    recordingPlayer = null
+                }
+                start()
+            }
+            recordingPlayer = player
+            _playingRecordingPath.value = path
+        }.onFailure {
+            viewModelScope.launch { _snackbarMessage.emit("Unable to play recording") }
+            stopRecordingPlayback()
+        }
+    }
+
+    fun stopRecordingPlayback() {
+        runCatching {
+            recordingPlayer?.stop()
+            recordingPlayer?.release()
+        }
+        recordingPlayer = null
+        _playingRecordingPath.value = null
+    }
+
+    fun deleteRecordingFile(path: String) {
+        if (_playingRecordingPath.value == path) stopRecordingPlayback()
+        runCatching { File(path).delete() }
+        viewModelScope.launch { _snackbarMessage.emit("Recording deleted") }
+    }
+
+    fun copyCallingCardPhoto(uri: Uri, prefix: String = "card", onCopied: (String) -> Unit) {
+        viewModelScope.launch {
+            val savedUri = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(app.filesDir, "calling_cards").apply { mkdirs() }
+                    val outFile = File(dir, "${prefix}_${System.currentTimeMillis()}.jpg")
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        outFile.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@runCatching null
+                    Uri.fromFile(outFile).toString()
+                }.getOrNull()
+            }
+            if (savedUri != null) {
+                onCopied(savedUri)
+            } else {
+                _snackbarMessage.emit("Could not read selected image")
+            }
+        }
+    }
+
     // Preferences
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { app.preferencesRepository.setThemeMode(mode) }
     fun setVibrateOnRing(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setVibrateOnRing(enabled) }
+    fun setDialpadTonesEnabled(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setDialpadTonesEnabled(enabled) }
     fun setRingtone(uri: String, name: String) = viewModelScope.launch { app.preferencesRepository.setRingtone(uri, name) }
     fun setAutoSpeaker(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setAutoSpeaker(enabled) }
     fun setProximityScreenOff(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setProximityScreenOff(enabled) }
     fun setStartOnBoot(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setStartOnBoot(enabled) }
     fun setSpamWarning(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setSpamWarningEnabled(enabled) }
+    fun setFilterSpamCalls(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setFilterSpamCalls(enabled) }
+    fun setAutoRecordCalls(enabled: Boolean) = viewModelScope.launch {
+        if (enabled) app.preferencesRepository.setRecordConsentAccepted(true)
+        app.preferencesRepository.setAutoRecordCalls(enabled)
+    }
     fun setPreferredSim(label: String) = viewModelScope.launch { app.preferencesRepository.setPreferredSimLabel(label) }
+    fun setIncomingCallGesture(gesture: IncomingCallGesture) = viewModelScope.launch { app.preferencesRepository.setIncomingCallGesture(gesture) }
+    fun setFlipToSilence(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setFlipToSilence(enabled) }
+    fun setCallerIdAnnouncement(mode: CallerIdAnnouncementMode) = viewModelScope.launch { app.preferencesRepository.setCallerIdAnnouncement(mode) }
+    fun setTtyMode(mode: TtyMode) = viewModelScope.launch { app.preferencesRepository.setTtyMode(mode) }
+    fun setHearingAidsEnabled(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setHearingAidsEnabled(enabled) }
+    fun setRttCallEnabled(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setRttCallEnabled(enabled) }
+    fun setNoiseReductionEnabled(enabled: Boolean) = viewModelScope.launch { app.preferencesRepository.setNoiseReductionEnabled(enabled) }
+    fun setDisplayOptions(sortByFirstName: Boolean, firstNameFirst: Boolean) =
+        viewModelScope.launch { app.preferencesRepository.setDisplayOptions(sortByFirstName, firstNameFirst) }
+    fun setYourCallingCard(name: String, photoUri: String, visibility: CallingCardVisibility) =
+        viewModelScope.launch { app.preferencesRepository.setYourCallingCard(name, photoUri, visibility) }
+    fun saveContactCallingCard(card: ContactCallingCard) = viewModelScope.launch { app.preferencesRepository.saveContactCallingCard(card) }
+    fun removeContactCallingCard(number: String) = viewModelScope.launch { app.preferencesRepository.removeContactCallingCard(number) }
+    fun setContactRingtone(number: String, uri: String, name: String) =
+        viewModelScope.launch { app.preferencesRepository.setContactRingtone(number, uri, name) }
+
     fun setBackgroundServiceEnabled(enabled: Boolean) {
         viewModelScope.launch {
             app.preferencesRepository.setBackgroundServiceEnabled(enabled)
@@ -731,5 +847,10 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
                 SipForegroundService.stop(app)
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        stopRecordingPlayback()
     }
 }

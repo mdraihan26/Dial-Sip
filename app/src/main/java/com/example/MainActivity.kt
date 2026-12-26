@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.History
@@ -37,15 +38,22 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -53,10 +61,15 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,20 +90,31 @@ import com.example.ui.components.ForceUpdateDialog
 import com.example.ui.components.HeadlessPortalSyncHost
 import com.example.ui.components.PortalWebSyncDialog
 import com.example.ui.components.SipStatusPill
+import com.example.ui.screens.AccessibilityScreen
 import com.example.ui.screens.AppearanceAndSoundScreen
 import com.example.ui.screens.AudioAndCodecsScreen
 import com.example.ui.screens.BackgroundAndPermissionsScreen
 import com.example.ui.screens.BillingCdrScreen
 import com.example.ui.screens.BlockedSpamScreen
+import com.example.ui.screens.CallRecordingScreen
 import com.example.ui.screens.CallStatisticsScreen
+import com.example.ui.screens.CallerIdAndSpamScreen
+import com.example.ui.screens.CallerIdAnnouncementScreen
+import com.example.ui.screens.CallingCardScreen
+import com.example.ui.screens.ContactRingtonesScreen
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.DiagnosticsScreen
 import com.example.ui.screens.DialPadTabScreen
+import com.example.ui.screens.DisplayOptionsScreen
+import com.example.ui.screens.FlipToSilenceScreen
+import com.example.ui.screens.IncomingCallGestureScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SipAccountScreen
 import com.example.ui.theme.CallGreen
+import com.example.ui.theme.CallRed
 import com.example.ui.theme.DialSipTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: DialSipViewModel by viewModels()
@@ -195,6 +219,12 @@ private fun DialSipRoot(
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val showPortalSyncDialog by viewModel.showPortalSyncDialog.collectAsStateWithLifecycle()
     val headlessPortalSyncUrl by viewModel.headlessPortalSyncUrl.collectAsStateWithLifecycle()
+    val playingRecordingPath by viewModel.playingRecordingPath.collectAsStateWithLifecycle()
+
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -319,6 +349,7 @@ private fun DialSipRoot(
             AppearanceAndSoundScreen(
                 preferences = prefs,
                 onSetTheme = viewModel::setThemeMode,
+                onSetDialpadTones = viewModel::setDialpadTonesEnabled,
                 onSetVibrate = viewModel::setVibrateOnRing,
                 onSetRingtone = viewModel::setRingtone,
                 onBack = viewModel::closeSubScreen
@@ -336,33 +367,216 @@ private fun DialSipRoot(
             )
             return
         }
+        SubScreen.CallerIdAndSpam -> {
+            CallerIdAndSpamScreen(
+                preferences = prefs,
+                onSetSpamWarning = viewModel::setSpamWarning,
+                onSetFilterSpam = viewModel::setFilterSpamCalls,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
+        SubScreen.Accessibility -> {
+            AccessibilityScreen(
+                preferences = prefs,
+                onSetTtyMode = viewModel::setTtyMode,
+                onSetHearingAids = viewModel::setHearingAidsEnabled,
+                onSetRtt = viewModel::setRttCallEnabled,
+                onSetNoiseReduction = viewModel::setNoiseReductionEnabled,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
+        SubScreen.CallRecording -> {
+            CallRecordingScreen(
+                preferences = prefs,
+                playingPath = playingRecordingPath,
+                onSetAutoRecord = viewModel::setAutoRecordCalls,
+                onTogglePlayback = viewModel::togglePlaybackRecording,
+                onDeleteRecording = viewModel::deleteRecordingFile,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
+        SubScreen.DisplayOptions -> {
+            DisplayOptionsScreen(
+                preferences = prefs,
+                onSetDisplayOptions = viewModel::setDisplayOptions,
+                onSetTheme = viewModel::setThemeMode,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
+        SubScreen.IncomingCallGesture -> {
+            IncomingCallGestureScreen(
+                preferences = prefs,
+                onSetGesture = viewModel::setIncomingCallGesture,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
+        SubScreen.ContactRingtones -> {
+            ContactRingtonesScreen(
+                contacts = contacts,
+                preferences = prefs,
+                onSetContactRingtone = viewModel::setContactRingtone,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
+        SubScreen.CallingCard -> {
+            CallingCardScreen(
+                accountConfig = accountConfig,
+                preferences = prefs,
+                contacts = contacts,
+                onCopyPhoto = viewModel::copyCallingCardPhoto,
+                onSaveYourCard = viewModel::setYourCallingCard,
+                onSaveContactCard = viewModel::saveContactCallingCard,
+                onRemoveContactCard = viewModel::removeContactCallingCard,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
+        SubScreen.CallerIdAnnouncement -> {
+            CallerIdAnnouncementScreen(
+                preferences = prefs,
+                onSetMode = viewModel::setCallerIdAnnouncement,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
+        SubScreen.FlipToSilence -> {
+            FlipToSilenceScreen(
+                preferences = prefs,
+                onSetFlipToSilence = viewModel::setFlipToSilence,
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
         null -> Unit
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("Clear call history?") },
+            text = { Text("This deletes all saved incoming, outgoing, missed, and rejected call logs on this device.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearHistoryDialog = false
+                    viewModel.clearAllCallHistory()
+                }) { Text("Clear", color = CallRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (useRail) {
-                NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                    Spacer(Modifier.height(16.dp))
-                    AppTab.entries.forEach { tab ->
-                        val selected = selectedTab == tab
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = { viewModel.selectTab(tab) },
-                            icon = { TabIcon(tab, selected) },
-                            label = { Text(tab.label) },
-                            modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
-                        )
+    if (showHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            title = { Text("Dial Sip Help & Feedback") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Version: v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Provider: ${accountConfig.domain.ifBlank { "amarip.net" }} • SIP Status: ${regState.statusMessage}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "For troubleshooting audio or call drops, inspect the live SIP signaling log in Network & SIP Diagnostics.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showHelpDialog = false
+                    viewModel.openSubScreen(SubScreen.Diagnostics)
+                }) { Text("Open Diagnostics") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHelpDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.width(290.dp)) {
+                Text(
+                    text = "Phone",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("Settings") },
+                    selected = selectedTab == AppTab.SETTINGS,
+                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                    onClick = {
+                        drawerScope.launch { drawerState.close() }
+                        viewModel.selectTab(AppTab.SETTINGS)
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("Clear call history") },
+                    selected = false,
+                    icon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) },
+                    onClick = {
+                        drawerScope.launch { drawerState.close() }
+                        showClearHistoryDialog = true
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("Help & feedback") },
+                    selected = false,
+                    icon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null) },
+                    onClick = {
+                        drawerScope.launch { drawerState.close() }
+                        showHelpDialog = true
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp, horizontal = 16.dp))
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME} • amarip.net VoIP",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
+            }
+        }
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useRail) {
+                    NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                        Spacer(Modifier.height(16.dp))
+                        AppTab.entries.forEach { tab ->
+                            val selected = selectedTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = { TabIcon(tab, selected) },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
+                            )
+                        }
                     }
                 }
-            }
 
-            Scaffold(
-                modifier = Modifier.weight(1f),
+                Scaffold(
+                    modifier = Modifier.weight(1f),
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
@@ -463,7 +677,7 @@ private fun DialSipRoot(
                         }
 
                         if (selectedTab != AppTab.SETTINGS) {
-                            // Google Phone signature rounded search bar
+                            // Google Phone signature rounded search bar with Navigation Drawer button
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -475,16 +689,19 @@ private fun DialSipRoot(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(start = 16.dp, end = 6.dp),
+                                        .padding(start = 4.dp, end = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(Modifier.width(10.dp))
+                                    IconButton(
+                                        onClick = { drawerScope.launch { drawerState.open() } },
+                                        modifier = Modifier.testTag("phone_drawer_menu_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Menu,
+                                            contentDescription = "Open Phone menu",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                         if (searchQuery.isEmpty()) {
                                             Text(
@@ -555,6 +772,8 @@ private fun DialSipRoot(
                             onEditAccount = viewModel::openAddSipSheet,
                             onDeleteAccount = viewModel::clearAccount,
                             onOpenBillingAndCdr = { viewModel.openSubScreen(SubScreen.BillingAndCdr) },
+                            playingRecordingPath = playingRecordingPath,
+                            onTogglePlaybackRecording = viewModel::togglePlaybackRecording,
                             isSyncing = isSyncing,
                             contentPadding = innerPadding
                         )
@@ -571,6 +790,8 @@ private fun DialSipRoot(
                         AppTab.CONTACTS -> ContactsScreen(
                             contacts = contacts,
                             searchQuery = searchQuery,
+                            sortByFirstName = prefs.sortByFirstName,
+                            nameFormatFirstNameFirst = prefs.nameFormatFirstNameFirst,
                             onCall = viewModel::placeCall,
                             onToggleFavorite = viewModel::toggleFavorite,
                             onAddContact = viewModel::saveContact,
@@ -604,6 +825,7 @@ private fun DialSipRoot(
                 }
             }
         }
+    }
     }
 }
 

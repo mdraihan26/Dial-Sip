@@ -151,4 +151,35 @@ class SipCoreTest {
         assertEquals("103.170.231.10", challenge.realm)
         assertEquals("freshnonce", challenge.nonce)
     }
+
+    @Test
+    fun `declined call builds standard 486 Busy Here with Q850 cause 17 headers`() {
+        val session = com.example.sip.SipCallSession(
+            callId = "busy-call-99@amarip.net",
+            remoteUri = "sip:01700000000@amarip.net",
+            remoteNumber = "01700000000",
+            remoteDisplayName = "Caller",
+            direction = com.example.sip.SipCallDirection.INCOMING,
+            state = com.example.sip.SipCallState.INCOMING_RINGING,
+            localTag = "loc123",
+            inviteCSeq = 102,
+            inviteFromHeader = "<sip:01700000000@amarip.net>;tag=rem9",
+            inviteToHeader = "<sip:09649281739@amarip.net>",
+            inviteViaHeaders = listOf("SIP/2.0/UDP 103.170.231.10:5060;branch=z9hG4bKbusy")
+        )
+        val raw = com.example.sip.SipEngine.buildSessionResponse(
+            call = session,
+            code = 486,
+            reason = "Busy Here",
+            extraHeaders = com.example.sip.SipEngine.BUSY_REASON_HEADERS
+        )
+        assertTrue(raw.startsWith("SIP/2.0 486 Busy Here\r\n"))
+        assertTrue(raw.contains("Reason: Q.850;cause=17;text=\"User busy\""))
+        assertTrue(raw.contains("X-Asterisk-HangupCauseCode: 17"))
+        val parsed = SipMessage.parse(raw)!!
+        assertEquals(486, parsed.statusCode)
+        assertEquals("Busy Here", parsed.reasonPhrase)
+        assertEquals("102 INVITE", parsed.cSeqRaw)
+        assertTrue(parsed.to.contains("tag=loc123"))
+    }
 }

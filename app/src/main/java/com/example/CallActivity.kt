@@ -36,6 +36,8 @@ class CallActivity : ComponentActivity() {
 
             DialSipTheme(themeMode = prefs.themeMode) {
                 call?.let { session ->
+                    val normNum = com.example.data.DialSipRepository.normalizeNumber(session.remoteNumber)
+                    val cardPhoto = prefs.contactCallingCards[normNum]?.photoUri?.takeIf { it.isNotBlank() }
                     CallScreen(
                         call = session,
                         waitingCall = waiting,
@@ -43,12 +45,19 @@ class CallActivity : ComponentActivity() {
                         availableRoutes = routes,
                         isNearEar = nearEar,
                         recordConsentAccepted = prefs.recordConsentAccepted,
+                        incomingCallGesture = prefs.incomingCallGesture,
+                        callingCardPhotoUri = cardPhoto,
+                        rttCallEnabled = prefs.rttCallEnabled,
+                        ttyMode = prefs.ttyMode,
                         onAnswer = { app.sipEngine.answerIncomingCall() },
                         onHangupOrReject = { app.sipEngine.hangupOrReject() },
                         onToggleMute = { app.sipEngine.toggleMute() },
                         onToggleHold = { app.sipEngine.toggleHold() },
                         onSelectAudioRoute = { app.setAudioRoute(it) },
-                        onSendDtmf = { app.sipEngine.sendDtmf(it) },
+                        onSendDtmf = { digit ->
+                            app.playDialpadTone(digit)
+                            app.sipEngine.sendDtmf(digit)
+                        },
                         onTransfer = { app.sipEngine.transferCall(it) },
                         onToggleRecording = { app.toggleCallRecording() },
                         onAnswerWaiting = { app.sipEngine.answerWaitingCallAndHoldCurrent() },

@@ -29,7 +29,10 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Report
+import java.io.File
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -89,6 +92,8 @@ fun RecentsScreen(
     onEditAccount: () -> Unit,
     onDeleteAccount: () -> Unit,
     onOpenBillingAndCdr: () -> Unit,
+    playingRecordingPath: String? = null,
+    onTogglePlaybackRecording: (String) -> Unit = {},
     isSyncing: Boolean = false,
     contentPadding: PaddingValues
 ) {
@@ -108,6 +113,8 @@ fun RecentsScreen(
         callHistory.filter { log ->
             val matchesFilter = when (filter) {
                 CallHistoryFilter.ALL, CallHistoryFilter.CDR -> true
+                CallHistoryFilter.SPAM -> log.isSpam
+                CallHistoryFilter.RECORDINGS -> !log.recordingPath.isNullOrBlank() && File(log.recordingPath).exists()
                 CallHistoryFilter.MISSED -> log.direction == "MISSED"
                 CallHistoryFilter.INCOMING -> log.direction == "INCOMING"
                 CallHistoryFilter.OUTGOING -> log.direction == "OUTGOING"
@@ -243,6 +250,8 @@ fun RecentsScreen(
             items(filtered, key = { it.id }) { entry ->
                 CallHistoryRow(
                     entry = entry,
+                    isPlaying = !entry.recordingPath.isNullOrBlank() && playingRecordingPath == entry.recordingPath,
+                    onTogglePlayRecording = { entry.recordingPath?.let(onTogglePlaybackRecording) },
                     onCall = { onCall(entry.number) },
                     onDelete = { onDeleteItem(entry.id) },
                     onBlock = { onBlockNumber(entry.number, entry.displayName) },
@@ -273,6 +282,8 @@ fun RecentsScreen(
 @Composable
 private fun CallHistoryRow(
     entry: CallLogEntity,
+    isPlaying: Boolean,
+    onTogglePlayRecording: () -> Unit,
     onCall: () -> Unit,
     onDelete: () -> Unit,
     onBlock: () -> Unit,
@@ -281,6 +292,7 @@ private fun CallHistoryRow(
     var menuExpanded by remember { mutableStateOf(false) }
     val isMissed = entry.direction == "MISSED"
     val isRejected = entry.direction == "REJECTED"
+    val hasRecording = !entry.recordingPath.isNullOrBlank() && File(entry.recordingPath).exists()
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -332,6 +344,15 @@ private fun CallHistoryRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (hasRecording) {
+                IconButton(onClick = onTogglePlayRecording) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause recording" else "Play recording",
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }

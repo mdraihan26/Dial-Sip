@@ -81,7 +81,8 @@ class RtpAudioEngine(
         host: String,
         port: Int,
         negotiatedPt: Int,
-        telephoneEventPt: Int = 101
+        telephoneEventPt: Int = 101,
+        noiseReductionEnabled: Boolean = true
     ): Result<Unit> = runCatching {
         if (rtpSocket == null || rtpSocket?.isClosed == true) {
             prepareLocalSocket()
@@ -110,7 +111,7 @@ class RtpAudioEngine(
             if (AcousticEchoCanceler.isAvailable()) {
                 echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
             }
-            if (NoiseSuppressor.isAvailable()) {
+            if (noiseReductionEnabled && NoiseSuppressor.isAvailable()) {
                 noiseSuppressor = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
             }
             rec.startRecording()
