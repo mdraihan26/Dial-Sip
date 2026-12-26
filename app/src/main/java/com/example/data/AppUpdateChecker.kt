@@ -225,6 +225,9 @@ object AppUpdateChecker {
                     }
                 }
             }
+            if (apkDownloadUrl.isBlank()) {
+                apkDownloadUrl = "https://github.com/mdraihan26/Dial-Sip/releases/download/$rawTag/Dial-Sip.apk"
+            }
 
             val title = obj.optString("name").trim().ifBlank { "Dial Sip v$latestClean" }
             val notes = obj.optString("body").trim()
