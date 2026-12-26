@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
@@ -49,7 +51,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -115,6 +118,7 @@ import com.example.ui.screens.DialPadTabScreen
 import com.example.ui.screens.DisplayOptionsScreen
 import com.example.ui.screens.FlipToSilenceScreen
 import com.example.ui.screens.IncomingCallGestureScreen
+import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SipAccountScreen
@@ -359,8 +363,97 @@ private fun DialSipRoot(
         )
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("Clear call history?") },
+            text = { Text("This deletes all saved incoming, outgoing, missed, and rejected call logs on this device.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearHistoryDialog = false
+                    viewModel.clearAllCallHistory()
+                }) { Text("Clear", color = CallRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            title = { Text("Help & feedback") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Dial Sip v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Provider: ${accountConfig.domain.ifBlank { "amarip.net" }} • Status: ${regState.statusMessage} (${networkTier.label})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Need help or found an issue? Send feedback directly or review live SIP logs for troubleshooting.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    TextButton(
+                        onClick = {
+                            showHelpDialog = false
+                            viewModel.openSubScreen(SubScreen.Diagnostics)
+                        },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text("View SIP signaling logs")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showHelpDialog = false
+                    val body = buildString {
+                        appendLine("App: Dial Sip v${BuildConfig.VERSION_NAME}")
+                        appendLine("Provider: ${accountConfig.domain.ifBlank { "amarip.net" }}")
+                        appendLine("Status: ${regState.statusMessage}")
+                        appendLine("Network: ${networkTier.label}")
+                        regState.rttMs?.let { appendLine("SIP RTT: ${it} ms") }
+                        appendLine("\nDescribe your issue or feedback:")
+                    }
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Dial Sip v${BuildConfig.VERSION_NAME} Feedback")
+                        putExtra(Intent.EXTRA_TEXT, body)
+                    }
+                    runCatching {
+                        context.startActivity(Intent.createChooser(shareIntent, "Send feedback"))
+                    }
+                }) { Text("Send feedback") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHelpDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
     // Sub-screens replace the tabbed chrome with back navigation
     when (subScreen) {
+        SubScreen.AppSettings -> {
+            SettingsScreen(
+                accountConfig = accountConfig,
+                networkTier = networkTier,
+                preferences = prefs,
+                blockedCount = blocked.size,
+                onOpenSubScreen = viewModel::openSubScreen,
+                onSetCodecMode = viewModel::setCodecMode,
+                onSetLowDataMode = viewModel::setLowDataMode,
+                onSetThemeMode = viewModel::setThemeMode,
+                onCheckForUpdates = { viewModel.checkForAppUpdate(silent = false) },
+                onOpenHelpAndFeedback = { showHelpDialog = true },
+                onBack = viewModel::closeSubScreen
+            )
+            return
+        }
         SubScreen.SipAccount -> {
             SipAccountScreen(
                 initialConfig = accountConfig,
@@ -544,79 +637,6 @@ private fun DialSipRoot(
         null -> Unit
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
-
-    if (showClearHistoryDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearHistoryDialog = false },
-            title = { Text("Clear call history?") },
-            text = { Text("This deletes all saved incoming, outgoing, missed, and rejected call logs on this device.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showClearHistoryDialog = false
-                    viewModel.clearAllCallHistory()
-                }) { Text("Clear", color = CallRed) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showHelpDialog) {
-        AlertDialog(
-            onDismissRequest = { showHelpDialog = false },
-            title = { Text("Help & feedback") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Dial Sip v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Provider: ${accountConfig.domain.ifBlank { "amarip.net" }} • Status: ${regState.statusMessage} (${networkTier.label})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        "Need help or found an issue? Send feedback directly or review live SIP logs for troubleshooting.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    TextButton(
-                        onClick = {
-                            showHelpDialog = false
-                            viewModel.openSubScreen(SubScreen.Diagnostics)
-                        },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-                    ) {
-                        Text("View SIP signaling logs")
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showHelpDialog = false
-                    val body = buildString {
-                        appendLine("App: Dial Sip v${BuildConfig.VERSION_NAME}")
-                        appendLine("Provider: ${accountConfig.domain.ifBlank { "amarip.net" }}")
-                        appendLine("Status: ${regState.statusMessage}")
-                        appendLine("Network: ${networkTier.label}")
-                        regState.rttMs?.let { appendLine("SIP RTT: ${it} ms") }
-                        appendLine("\nDescribe your issue or feedback:")
-                    }
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, "Dial Sip v${BuildConfig.VERSION_NAME} Feedback")
-                        putExtra(Intent.EXTRA_TEXT, body)
-                    }
-                    runCatching {
-                        context.startActivity(Intent.createChooser(shareIntent, "Send feedback"))
-                    }
-                }) { Text("Send feedback") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showHelpDialog = false }) { Text("Close") }
-            }
-        )
-    }
-
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -629,11 +649,11 @@ private fun DialSipRoot(
                 )
                 NavigationDrawerItem(
                     label = { Text("Settings") },
-                    selected = selectedTab == AppTab.SETTINGS,
+                    selected = subScreen == SubScreen.AppSettings,
                     icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                     onClick = {
                         drawerScope.launch { drawerState.close() }
-                        viewModel.selectTab(AppTab.SETTINGS)
+                        viewModel.openSubScreen(SubScreen.AppSettings)
                     },
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
@@ -692,154 +712,174 @@ private fun DialSipRoot(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    Surface(
+                        color = MaterialTheme.colorScheme.background,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (activeCall?.isLive == true) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = CallGreen,
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable(onClick = onOpenActiveCall)
-                                    .testTag("return_to_call_banner")
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Rounded.Call, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "Return to call • ${activeCall?.remoteDisplayName}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-
-                        // Branded header matching Dial Sip logo + Balance/Talk-Time pill + Status pill
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = if (selectedTab == AppTab.SETTINGS) 2.dp else 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            DialSipLogo(size = 32.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Dial Sip",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (liveBalance.phase == com.example.sip.BalancePhase.LOADED && liveBalance.amountText.isNotBlank()) {
-                                val cur = liveBalance.currency.ifBlank { accountConfig.balanceCurrency.ifBlank { "৳" } }
-                                val est = com.example.data.BillingCdrClient.estimateTalkTime(liveBalance.amountText, accountConfig.ratePerMinute)
-                                    ?.removePrefix("≈ ")
-                                    ?: ""
-                                val pillText = if (est.isNotBlank()) "$cur${liveBalance.amountText} • $est" else "$cur${liveBalance.amountText}"
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = CallGreen.copy(alpha = 0.2f),
-                                    modifier = Modifier.padding(end = 6.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                if (activeCall?.isLive == true) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = CallGreen,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 8.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable(onClick = onOpenActiveCall)
+                                            .testTag("return_to_call_banner")
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(CallGreen)
-                                        )
-                                        Text(
-                                            text = pillText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = CallGreen,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
-                            SipStatusPill(
-                                state = regState,
-                                onClick = {
-                                    if (regState.phase == RegistrationPhase.UNCONFIGURED) {
-                                        viewModel.openAddSipSheet()
-                                    } else {
-                                        viewModel.openSubScreen(SubScreen.Diagnostics)
-                                    }
-                                }
-                            )
-                        }
-
-                        if (selectedTab != AppTab.SETTINGS) {
-                            // Google Phone signature rounded search bar with Navigation Drawer button
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                tonalElevation = 1.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(start = 4.dp, end = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    IconButton(
-                                        onClick = { drawerScope.launch { drawerState.open() } },
-                                        modifier = Modifier.testTag("phone_drawer_menu_button")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Menu,
-                                            contentDescription = "Open Phone menu",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                        if (searchQuery.isEmpty()) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Rounded.Call, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
                                             Text(
-                                                text = "Search contacts & numbers",
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                text = "Return to call • ${activeCall?.remoteDisplayName}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                fontWeight = FontWeight.SemiBold
                                             )
                                         }
-                                        BasicTextField(
-                                            value = searchQuery,
-                                            onValueChange = viewModel::setSearchQuery,
-                                            singleLine = true,
-                                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            ),
-                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                            modifier = Modifier.fillMaxWidth().testTag("top_search_input")
-                                        )
                                     }
-                                    if (searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                }
+
+                                // Branded header matching Dial Sip logo + Balance/Talk-Time pill + Status pill
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = if (selectedTab == AppTab.PROFILE) 2.dp else 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (selectedTab == AppTab.PROFILE) {
+                                        IconButton(
+                                            onClick = { drawerScope.launch { drawerState.open() } },
+                                            modifier = Modifier.testTag("profile_drawer_menu_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Menu,
+                                                contentDescription = "Open Phone menu",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    DialSipLogo(size = 32.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "Dial Sip",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (liveBalance.phase == com.example.sip.BalancePhase.LOADED && liveBalance.amountText.isNotBlank()) {
+                                        val cur = liveBalance.currency.ifBlank { accountConfig.balanceCurrency.ifBlank { "৳" } }
+                                        val est = com.example.data.BillingCdrClient.estimateTalkTime(liveBalance.amountText, accountConfig.ratePerMinute)
+                                            ?.removePrefix("≈ ")
+                                            ?: ""
+                                        val pillText = if (est.isNotBlank()) "$cur${liveBalance.amountText} • $est" else "$cur${liveBalance.amountText}"
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = CallGreen.copy(alpha = 0.2f),
+                                            modifier = Modifier.padding(end = 6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(CallGreen)
+                                                )
+                                                Text(
+                                                    text = pillText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = CallGreen,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                    SipStatusPill(
+                                        state = regState,
+                                        onClick = {
+                                            if (regState.phase == RegistrationPhase.UNCONFIGURED) {
+                                                viewModel.openAddSipSheet()
+                                            } else {
+                                                viewModel.openSubScreen(SubScreen.Diagnostics)
+                                            }
+                                        }
+                                    )
+                                }
+
+                                if (selectedTab != AppTab.PROFILE) {
+                                    // Google Phone signature rounded search bar with Navigation Drawer button
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        tonalElevation = 1.dp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(start = 4.dp, end = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            IconButton(
+                                                onClick = { drawerScope.launch { drawerState.open() } },
+                                                modifier = Modifier.testTag("phone_drawer_menu_button")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Menu,
+                                                    contentDescription = "Open Phone menu",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                                if (searchQuery.isEmpty()) {
+                                                    Text(
+                                                        text = "Search contacts & numbers",
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                BasicTextField(
+                                                    value = searchQuery,
+                                                    onValueChange = viewModel::setSearchQuery,
+                                                    singleLine = true,
+                                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    ),
+                                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                    modifier = Modifier.fillMaxWidth().testTag("top_search_input")
+                                                )
+                                            }
+                                            if (searchQuery.isNotEmpty()) {
+                                                IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                         }
                     }
                 },
@@ -862,67 +902,69 @@ private fun DialSipRoot(
                     }
                 }
             ) { innerPadding ->
-                Crossfade(targetState = selectedTab, label = "tab_crossfade") { tab ->
-                    when (tab) {
-                        AppTab.RECENTS -> RecentsScreen(
-                            callHistory = callHistory,
-                            searchQuery = searchQuery,
-                            filter = historyFilter,
-                            onFilterChange = viewModel::setHistoryFilter,
-                            onCall = viewModel::placeCall,
-                            onDeleteItem = viewModel::deleteCallLog,
-                            onClearAll = viewModel::clearAllCallHistory,
-                            onBlockNumber = viewModel::blockNumber,
-                            onReportSpam = viewModel::reportSpam,
-                            playingRecordingPath = playingRecordingPath,
-                            onTogglePlaybackRecording = viewModel::togglePlaybackRecording,
-                            contentPadding = innerPadding
-                        )
-                        AppTab.DIALPAD -> DialPadTabScreen(
-                            input = dialInput,
-                            contacts = contacts,
-                            onAppend = viewModel::appendDialChar,
-                            onBackspace = viewModel::backspaceDialChar,
-                            onClear = viewModel::clearDialInput,
-                            onSetInput = viewModel::setDialInput,
-                            onCall = viewModel::placeCall,
-                            contentPadding = innerPadding
-                        )
-                        AppTab.CONTACTS -> ContactsScreen(
-                            contacts = contacts,
-                            searchQuery = searchQuery,
-                            sortByFirstName = prefs.sortByFirstName,
-                            nameFormatFirstNameFirst = prefs.nameFormatFirstNameFirst,
-                            onCall = viewModel::placeCall,
-                            onToggleFavorite = viewModel::toggleFavorite,
-                            onAddContact = viewModel::saveContact,
-                            onDeleteContact = viewModel::deleteContact,
-                            contentPadding = innerPadding
-                        )
-                        AppTab.SETTINGS -> SettingsScreen(
-                            accountConfig = accountConfig,
-                            registrationState = regState,
-                            liveBalance = liveBalance,
-                            recentCdrs = recentCdrs,
-                            networkTier = networkTier,
-                            preferences = prefs,
-                            blockedCount = blocked.size,
-                            onOpenSubScreen = viewModel::openSubScreen,
-                            onOpenAddSipSheet = viewModel::openAddSipSheet,
-                            onRegister = viewModel::reconnectNow,
-                            onPing = viewModel::pingSipServer,
-                            onSync = viewModel::syncBalanceCdrAndSip,
-                            onCall = viewModel::placeCall,
-                            onDeleteAccount = viewModel::clearAccount,
-                            onSetCodecMode = viewModel::setCodecMode,
-                            onSetLowDataMode = viewModel::setLowDataMode,
-                            onSetThemeMode = viewModel::setThemeMode,
-                            onCheckForUpdates = { viewModel.checkForAppUpdate(silent = false) },
-                            onOpenHelpAndFeedback = { showHelpDialog = true },
-                            onOpenRecharge = viewModel::openRechargePortal,
-                            isSyncing = isSyncing,
-                            contentPadding = innerPadding
-                        )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .clipToBounds()
+                ) {
+                    Crossfade(targetState = selectedTab, label = "tab_crossfade") { tab ->
+                        when (tab) {
+                            AppTab.RECENTS -> RecentsScreen(
+                                callHistory = callHistory,
+                                contacts = contacts,
+                                searchQuery = searchQuery,
+                                sortByFirstName = prefs.sortByFirstName,
+                                nameFormatFirstNameFirst = prefs.nameFormatFirstNameFirst,
+                                filter = historyFilter,
+                                onFilterChange = viewModel::setHistoryFilter,
+                                onCall = viewModel::placeCall,
+                                onDeleteItem = viewModel::deleteCallLog,
+                                onClearAll = viewModel::clearAllCallHistory,
+                                onBlockNumber = viewModel::blockNumber,
+                                onReportSpam = viewModel::reportSpam,
+                                playingRecordingPath = playingRecordingPath,
+                                onTogglePlaybackRecording = viewModel::togglePlaybackRecording,
+                                contentPadding = PaddingValues(0.dp)
+                            )
+                            AppTab.DIALPAD -> DialPadTabScreen(
+                                input = dialInput,
+                                contacts = contacts,
+                                onAppend = viewModel::appendDialChar,
+                                onBackspace = viewModel::backspaceDialChar,
+                                onClear = viewModel::clearDialInput,
+                                onSetInput = viewModel::setDialInput,
+                                onCall = viewModel::placeCall,
+                                contentPadding = PaddingValues(0.dp)
+                            )
+                            AppTab.CONTACTS -> ContactsScreen(
+                                contacts = contacts,
+                                searchQuery = searchQuery,
+                                sortByFirstName = prefs.sortByFirstName,
+                                nameFormatFirstNameFirst = prefs.nameFormatFirstNameFirst,
+                                onCall = viewModel::placeCall,
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onAddContact = viewModel::saveContact,
+                                onDeleteContact = viewModel::deleteContact,
+                                contentPadding = PaddingValues(0.dp)
+                            )
+                            AppTab.PROFILE -> ProfileScreen(
+                                accountConfig = accountConfig,
+                                registrationState = regState,
+                                liveBalance = liveBalance,
+                                recentCdrs = recentCdrs,
+                                onOpenAddSipSheet = viewModel::openAddSipSheet,
+                                onOpenAllSettings = { viewModel.openSubScreen(SubScreen.AppSettings) },
+                                onRegister = viewModel::reconnectNow,
+                                onPing = viewModel::pingSipServer,
+                                onSync = viewModel::syncBalanceCdrAndSip,
+                                onCall = viewModel::placeCall,
+                                onDeleteAccount = viewModel::clearAccount,
+                                onOpenRecharge = viewModel::openRechargePortal,
+                                isSyncing = isSyncing,
+                                contentPadding = PaddingValues(0.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -937,7 +979,7 @@ private fun TabIcon(tab: AppTab, selected: Boolean) {
         AppTab.DIALPAD -> if (selected) Icons.Rounded.Dialpad else Icons.Outlined.Dialpad
         AppTab.RECENTS -> if (selected) Icons.Rounded.History else Icons.Outlined.History
         AppTab.CONTACTS -> if (selected) Icons.Rounded.Contacts else Icons.Outlined.Contacts
-        AppTab.SETTINGS -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
+        AppTab.PROFILE -> if (selected) Icons.Rounded.Person else Icons.Outlined.Person
     }
     Icon(icon, contentDescription = tab.label)
 }

@@ -49,7 +49,11 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     private var activeCarrierEnglishText: String? = null
     private var proximityWakeLock: PowerManager.WakeLock? = null
 
+    private val ringLock = Any()
+    @Volatile
+    private var ringGeneration = 0L
     private var isAutoSpeakerEnabled = false
+    @Volatile
     private var isRingingActive = false
     private var flipToSilenceArmed = false
     private var seenNonFaceDownReading = false
@@ -125,41 +129,52 @@ class CallAudioController(private val context: Context) : SensorEventListener {
         callerAnnouncementName: String = "",
         announceMode: CallerIdAnnouncementMode = CallerIdAnnouncementMode.NEVER
     ) {
-        stopRinging()
-        isRingingActive = true
-        flipToSilenceArmed = flipToSilenceEnabled && accelSensor != null
-        seenNonFaceDownReading = false
+        val gen: Long
+        synchronized(ringLock) {
+            stopRingingLocked()
+            gen = ++ringGeneration
+            isRingingActive = true
+            flipToSilenceArmed = flipToSilenceEnabled && accelSensor != null
+            seenNonFaceDownReading = false
 
-        runCatching {
-            val uri = customUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            ringtone = RingtoneManager.getRingtone(context, uri)?.apply {
-                audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    isLooping = true
-                }
-                play()
-            }
-        }.onFailure { SipLogger.warn("AUDIO", "Ringtone start failed: ${it.message}") }
-
-        if (vibrate) {
             runCatching {
-                val pattern = longArrayOf(0, 600, 400, 600, 1000)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
-                } else {
-                    @Suppress("DEPRECATION")
-                    vibrator?.vibrate(pattern, 0)
+                val uri = customUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                val loaded = RingtoneManager.getRingtone(context, uri)
+                if (ringGeneration != gen || !isRingingActive) {
+                    runCatching { loaded?.stop() }
+                    return
+                }
+                ringtone = loaded?.apply {
+                    audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        isLooping = true
+                    }
+                    play()
+                }
+            }.onFailure { SipLogger.warn("AUDIO", "Ringtone start failed: ${it.message}") }
+
+            if (ringGeneration != gen || !isRingingActive) return
+
+            if (vibrate) {
+                runCatching {
+                    val pattern = longArrayOf(0, 600, 400, 600, 1000)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator?.vibrate(pattern, 0)
+                    }
                 }
             }
-        }
 
-        if (flipToSilenceArmed && accelSensor != null) {
-            runCatching {
-                sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
+            if (flipToSilenceArmed && accelSensor != null) {
+                runCatching {
+                    sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
+                }
             }
         }
 
@@ -168,7 +183,7 @@ class CallAudioController(private val context: Context) : SensorEventListener {
             CallerIdAnnouncementMode.HEADSET_ONLY -> isHeadsetConnected()
             CallerIdAnnouncementMode.NEVER -> false
         }
-        if (shouldAnnounce && callerAnnouncementName.isNotBlank()) {
+        if (shouldAnnounce && callerAnnouncementName.isNotBlank() && ringGeneration == gen && isRingingActive) {
             speakCallerAnnouncement("Incoming call from $callerAnnouncementName")
         }
     }
@@ -315,6 +330,13 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     }
 
     fun stopRinging() {
+        synchronized(ringLock) {
+            stopRingingLocked()
+        }
+    }
+
+    private fun stopRingingLocked() {
+        ringGeneration++
         isRingingActive = false
         flipToSilenceArmed = false
         seenNonFaceDownReading = false

@@ -206,4 +206,30 @@ class SipCoreTest {
         assertTrue(switchedOff!!.bnText.contains("বন্ধ রয়েছে"))
         assertEquals("Sorry, the number you are trying to reach is currently switched off.", switchedOff.enText)
     }
+
+    @Test
+    fun `incoming 180 Ringing response includes Contact and Allow headers for CANCEL routing`() {
+        val session = com.example.sip.SipCallSession(
+            callId = "ring-call-101@amarip.net",
+            remoteUri = "sip:01700000000@amarip.net",
+            remoteNumber = "01700000000",
+            remoteDisplayName = "Caller",
+            direction = com.example.sip.SipCallDirection.INCOMING,
+            state = com.example.sip.SipCallState.INCOMING_RINGING,
+            localTag = "loc999",
+            inviteCSeq = 1,
+            inviteFromHeader = "<sip:01700000000@amarip.net>;tag=rem1",
+            inviteToHeader = "<sip:09649281739@amarip.net>",
+            inviteViaHeaders = listOf("SIP/2.0/UDP 103.170.231.10:5060;branch=z9hG4bKring")
+        )
+        val raw = com.example.sip.SipEngine.buildSessionResponse(
+            call = session,
+            code = 180,
+            reason = "Ringing",
+            contactUri = "<sip:09649281739@103.170.231.50:5060;transport=udp>"
+        )
+        assertTrue(raw.startsWith("SIP/2.0 180 Ringing\r\n"))
+        assertTrue(raw.contains("Contact: <sip:09649281739@103.170.231.50:5060;transport=udp>"))
+        assertTrue(raw.contains("Allow: INVITE, ACK, CANCEL, BYE"))
+    }
 }

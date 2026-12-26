@@ -137,6 +137,13 @@ class DialSipApp : Application() {
             sipEngine.events.collect { event ->
                 when (event) {
                     is CallEvent.IncomingCall -> {
+                        val current = sipEngine.activeCall.value
+                        if (current == null ||
+                            !current.callId.trim().equals(event.session.callId.trim(), ignoreCase = true) ||
+                            !current.isLive
+                        ) {
+                            return@collect
+                        }
                         val normNum = DialSipRepository.normalizeNumber(event.session.remoteNumber)
                         val customContactRing = cachedPrefs.contactRingtones[normNum]?.first
                         audioController.startRinging(
@@ -152,7 +159,7 @@ class DialSipApp : Application() {
                             session = event.session,
                             allowFullScreenIntent = lockedOrScreenOff
                         )
-                        if (lockedOrScreenOff) {
+                        if (lockedOrScreenOff && sipEngine.activeCall.value?.isLive == true) {
                             launchCallActivity()
                         }
                     }
@@ -193,8 +200,8 @@ class DialSipApp : Application() {
                         }
                     }
                     is CallEvent.CallEnded -> {
-                        audioController.exitInCallMode()
                         CallNotificationHelper.cancelCallNotification(this@DialSipApp)
+                        audioController.exitInCallMode()
                         if (cachedPrefs.carrierVoiceAlertsEnabled && event.carrierAnnouncement != null) {
                             audioController.speakCarrierAnnouncement(event.carrierAnnouncement)
                         }

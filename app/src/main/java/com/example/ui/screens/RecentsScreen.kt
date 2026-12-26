@@ -54,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CallLogEntity
+import com.example.data.LocalContactEntity
+import com.example.sip.T9Search
 import com.example.ui.CallHistoryFilter
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.formatCallTime
@@ -64,7 +66,10 @@ import com.example.ui.theme.CallRed
 @Composable
 fun RecentsScreen(
     callHistory: List<CallLogEntity>,
+    contacts: List<LocalContactEntity> = emptyList(),
     searchQuery: String,
+    sortByFirstName: Boolean = true,
+    nameFormatFirstNameFirst: Boolean = true,
     filter: CallHistoryFilter,
     onFilterChange: (CallHistoryFilter) -> Unit,
     onCall: (String) -> Unit,
@@ -77,6 +82,21 @@ fun RecentsScreen(
     contentPadding: PaddingValues
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+
+    val matchedContacts = remember(contacts, searchQuery, sortByFirstName) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) emptyList()
+        else contacts
+            .filter { T9Search.matches(q, it.name, it.number) }
+            .sortedWith(
+                compareByDescending<LocalContactEntity> { it.isFavorite }
+                    .thenBy { contact ->
+                        val parts = contact.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                        if (!sortByFirstName && parts.size > 1) parts.last().lowercase()
+                        else contact.name.lowercase()
+                    }
+            )
+    }
 
     val filtered = remember(callHistory, searchQuery, filter) {
         callHistory.filter { log ->
@@ -139,7 +159,71 @@ fun RecentsScreen(
             }
         }
 
-        if (filtered.isEmpty()) {
+        if (matchedContacts.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Contacts (${matchedContacts.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                )
+            }
+            items(matchedContacts, key = { "contact_${it.id}" }) { contact ->
+                val formattedName = remember(contact.name, nameFormatFirstNameFirst) {
+                    val parts = contact.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    if (!nameFormatFirstNameFirst && parts.size > 1) {
+                        "${parts.last()}, ${parts.dropLast(1).joinToString(" ")}"
+                    } else contact.name
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onCall(contact.number) }
+                        .testTag("recents_contact_row_${contact.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ContactAvatar(name = contact.name, photoUri = contact.photoUri, size = 44.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = formattedName,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${contact.number} • ${contact.label}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { onCall(contact.number) }) {
+                            Icon(Icons.Rounded.Call, contentDescription = "Call ${contact.name}", tint = CallGreen)
+                        }
+                    }
+                }
+            }
+            if (filtered.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Recent calls (${filtered.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                    )
+                }
+            }
+        }
+
+        if (filtered.isEmpty() && matchedContacts.isEmpty()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
@@ -166,9 +250,16 @@ fun RecentsScreen(
                         }
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text("No local call logs yet", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Incoming, outgoing, missed & rejected SIP calls appear here immediately.",
+                                text = if (searchQuery.isNotBlank()) "No matching contacts or calls" else "No local call logs yet",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "Try another name or phone number."
+                                } else {
+                                    "Incoming, outgoing, missed & rejected SIP calls appear here immediately."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

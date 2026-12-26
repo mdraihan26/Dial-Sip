@@ -20,6 +20,10 @@ class CallActivity : ComponentActivity() {
         configureLockscreenFlags()
 
         val app = application as DialSipApp
+        if (app.sipEngine.activeCall.value?.isLive != true) {
+            finish()
+            return
+        }
         setContent {
             val prefs by app.preferencesRepository.preferences.collectAsStateWithLifecycle(initialValue = AppPreferences())
             val call by app.sipEngine.activeCall.collectAsStateWithLifecycle()
@@ -27,6 +31,16 @@ class CallActivity : ComponentActivity() {
             val tier by app.sipEngine.networkTier.collectAsStateWithLifecycle()
             val routes by app.audioController.availableRoutes.collectAsStateWithLifecycle()
             val nearEar by app.audioController.isNearEar.collectAsStateWithLifecycle()
+
+            LaunchedEffect(Unit) {
+                app.sipEngine.events.collect { event ->
+                    if (event is com.example.sip.CallEvent.CallEnded &&
+                        app.sipEngine.activeCall.value?.isLive != true
+                    ) {
+                        finish()
+                    }
+                }
+            }
 
             LaunchedEffect(call?.callId, call?.state) {
                 val active = call
@@ -68,6 +82,14 @@ class CallActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val app = application as DialSipApp
+        if (app.sipEngine.activeCall.value?.isLive != true) {
+            finish()
         }
     }
 

@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,8 +48,11 @@ class SipEngine(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cseqGen = AtomicInteger(1)
+    private val callStateMutex = Mutex()
     private val seenIncomingCallIds = ConcurrentHashMap.newKeySet<String>()
     private val recentlyRejectedCallResponses = ConcurrentHashMap<String, Pair<Long, SipCallSession>>()
+    private val recentlyCancelledCallIds = ConcurrentHashMap<String, Pair<Long, SipCallSession?>>()
+    private var incomingRingTimeoutJob: Job? = null
 
     private var currentConfig: SipAccountConfig = SipAccountConfig()
     private var currentNetworkTier: NetworkTier = NetworkTier.WIFI
@@ -302,9 +307,19 @@ class SipEngine(
     }
 
     fun answerIncomingCall() {
+        scope.launch {
+            callStateMutex.withLock {
+                answerIncomingCallLocked()
+            }
+        }
+    }
+
+    private suspend fun answerIncomingCallLocked() {
         val call = _activeCall.value ?: return
         if (call.state != SipCallState.INCOMING_RINGING) return
         val client = transportClient ?: return
+        incomingRingTimeoutJob?.cancel()
+        incomingRingTimeoutJob = null
         val cfg = currentConfig
         val rtpPort = primaryRtp.prepareLocalSocket()
         val sdp = SdpHelper.buildAudioSdp(
@@ -316,101 +331,108 @@ class SipEngine(
         val localTag = call.localTag.ifEmpty { SipMessage.generateToken(6) }
         val toWithTag = if (call.inviteToHeader.contains("tag=")) call.inviteToHeader else "${call.inviteToHeader};tag=$localTag"
 
-        scope.launch {
-            val headers = mutableListOf<Pair<String, String>>()
-            call.inviteViaHeaders.forEach { headers.add("Via" to it) }
-            call.inviteRecordRoute.forEach { headers.add("Record-Route" to it) }
-            headers.add("From" to call.inviteFromHeader)
-            headers.add("To" to toWithTag)
-            headers.add("Call-ID" to call.callId)
-            headers.add("CSeq" to "${call.inviteCSeq} INVITE")
-            headers.add("Contact" to "<sip:${cfg.username.trim()}@${client.localIp}:${client.localPort};transport=${activeTransport.sipValue.lowercase()}>")
-            headers.add("Allow" to ALLOW_HEADER)
-            headers.add("User-Agent" to USER_AGENT)
-            headers.add("Content-Type" to "application/sdp")
+        val headers = mutableListOf<Pair<String, String>>()
+        call.inviteViaHeaders.forEach { headers.add("Via" to it) }
+        call.inviteRecordRoute.forEach { headers.add("Record-Route" to it) }
+        headers.add("From" to call.inviteFromHeader)
+        headers.add("To" to toWithTag)
+        headers.add("Call-ID" to call.callId)
+        headers.add("CSeq" to "${call.inviteCSeq} INVITE")
+        headers.add("Contact" to buildLocalContactUri(client))
+        headers.add("Allow" to ALLOW_HEADER)
+        headers.add("User-Agent" to USER_AGENT)
+        headers.add("Content-Type" to "application/sdp")
 
-            val resp = SipMessage.formatResponse(200, "OK", headers, sdp)
-            SipLogger.tx("SIP", "200 OK (Answer Call-ID=${call.callId.take(14)})")
-            client.send(resp)
+        val resp = SipMessage.formatResponse(200, "OK", headers, sdp)
+        SipLogger.tx("SIP", "200 OK (Answer Call-ID=${call.callId.take(14)})")
+        client.send(resp)
 
-            val updated = call.copy(
-                state = SipCallState.CONNECTING,
-                localTag = localTag,
-                inviteToHeader = toWithTag,
-                connectedAtMs = System.currentTimeMillis()
-            )
-            _activeCall.value = updated
-            _events.emit(CallEvent.CallStateChanged(updated))
+        val updated = call.copy(
+            state = SipCallState.CONNECTING,
+            localTag = localTag,
+            inviteToHeader = toWithTag,
+            connectedAtMs = System.currentTimeMillis()
+        )
+        _activeCall.value = updated
+        _events.emit(CallEvent.CallStateChanged(updated))
 
-            if (call.remoteRtpHost.isNotBlank() && call.remoteRtpPort > 0) {
-                startRtpForSession(updated)
-            }
+        if (call.remoteRtpHost.isNotBlank() && call.remoteRtpPort > 0) {
+            startRtpForSession(updated)
         }
     }
 
     fun answerWaitingCallAndHoldCurrent() {
-        val waiting = _waitingCall.value ?: return
-        val current = _activeCall.value
-        if (current?.isLive == true && !current.isOnHold) {
-            toggleHold()
+        scope.launch {
+            callStateMutex.withLock {
+                val waiting = _waitingCall.value ?: return@withLock
+                val current = _activeCall.value
+                if (current?.isLive == true && !current.isOnHold) {
+                    toggleHoldLocked()
+                }
+                _waitingCall.value = null
+                _activeCall.value = waiting
+                answerIncomingCallLocked()
+            }
         }
-        _waitingCall.value = null
-        _activeCall.value = waiting
-        answerIncomingCall()
     }
 
     fun declineWaitingCall() {
-        val waiting = _waitingCall.value ?: return
         scope.launch {
-            sendBusyHere(waiting, onAnotherCall = true)
-            _events.emit(
-                CallEvent.CallEnded(
-                    session = waiting.copy(state = SipCallState.ENDED),
-                    outcome = "REJECTED",
-                    durationSec = 0,
-                    reason = "Busy Here — on another call"
+            callStateMutex.withLock {
+                val waiting = _waitingCall.value ?: return@withLock
+                sendBusyHere(waiting, onAnotherCall = true)
+                recentlyCancelledCallIds[waiting.callId.trim().lowercase()] = System.currentTimeMillis() to waiting
+                _events.emit(
+                    CallEvent.CallEnded(
+                        session = waiting.copy(state = SipCallState.ENDED),
+                        outcome = "REJECTED",
+                        durationSec = 0,
+                        reason = "Busy Here — on another call"
+                    )
                 )
-            )
-            _waitingCall.value = null
+                _waitingCall.value = null
+            }
         }
     }
 
     fun hangupOrReject() {
-        val call = _activeCall.value ?: return
-        val client = transportClient
         scope.launch {
-            when {
-                call.direction == SipCallDirection.INCOMING && call.state == SipCallState.INCOMING_RINGING -> {
-                    sendBusyHere(call)
-                    finishActiveCall(outcome = "REJECTED", reason = "Declined (486 Busy Here)")
-                }
-                call.direction == SipCallDirection.OUTGOING &&
-                    (call.state == SipCallState.DIALING || call.state == SipCallState.OUTGOING_RINGING) -> {
-                    if (client?.isConnected == true) {
-                        val cancelReq = SipMessage.formatRequest(
-                            method = "CANCEL",
-                            requestUri = call.remoteUri,
-                            headers = listOf(
-                                "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${call.inviteBranch};rport",
-                                "Max-Forwards" to "70",
-                                "From" to call.inviteFromHeader,
-                                "To" to call.inviteToHeader.substringBefore(";tag="),
-                                "Call-ID" to call.callId,
-                                "CSeq" to "${call.inviteCSeq} CANCEL",
-                                "User-Agent" to USER_AGENT
+            callStateMutex.withLock {
+                val call = _activeCall.value ?: return@withLock
+                val client = transportClient
+                when {
+                    call.direction == SipCallDirection.INCOMING && call.state == SipCallState.INCOMING_RINGING -> {
+                        sendBusyHere(call)
+                        finishActiveCallLocked(outcome = "REJECTED", reason = "Declined (486 Busy Here)")
+                    }
+                    call.direction == SipCallDirection.OUTGOING &&
+                        (call.state == SipCallState.DIALING || call.state == SipCallState.OUTGOING_RINGING) -> {
+                        if (client?.isConnected == true) {
+                            val cancelReq = SipMessage.formatRequest(
+                                method = "CANCEL",
+                                requestUri = call.remoteUri,
+                                headers = listOf(
+                                    "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${call.inviteBranch};rport",
+                                    "Max-Forwards" to "70",
+                                    "From" to call.inviteFromHeader,
+                                    "To" to call.inviteToHeader.substringBefore(";tag="),
+                                    "Call-ID" to call.callId,
+                                    "CSeq" to "${call.inviteCSeq} CANCEL",
+                                    "User-Agent" to USER_AGENT
+                                )
                             )
-                        )
-                        SipLogger.tx("SIP", "CANCEL ${call.remoteUri}")
-                        client.send(cancelReq)
+                            SipLogger.tx("SIP", "CANCEL ${call.remoteUri}")
+                            client.send(cancelReq)
+                        }
+                        finishActiveCallLocked(outcome = "OUTGOING", reason = "Cancelled")
                     }
-                    finishActiveCall(outcome = "OUTGOING", reason = "Cancelled")
-                }
-                else -> {
-                    if (client?.isConnected == true) {
-                        sendBye(call, client)
+                    else -> {
+                        if (client?.isConnected == true) {
+                            sendBye(call, client)
+                        }
+                        val outcome = if (call.direction == SipCallDirection.INCOMING) "INCOMING" else "OUTGOING"
+                        finishActiveCallLocked(outcome = outcome, reason = "Call ended")
                     }
-                    val outcome = if (call.direction == SipCallDirection.INCOMING) "INCOMING" else "OUTGOING"
-                    finishActiveCall(outcome = outcome, reason = "Call ended")
                 }
             }
         }
@@ -428,6 +450,14 @@ class SipEngine(
     }
 
     fun toggleHold() {
+        scope.launch {
+            callStateMutex.withLock {
+                toggleHoldLocked()
+            }
+        }
+    }
+
+    private suspend fun toggleHoldLocked() {
         val call = _activeCall.value ?: return
         val client = transportClient ?: return
         if (call.state != SipCallState.ACTIVE && call.state != SipCallState.ON_HOLD) return
@@ -440,35 +470,33 @@ class SipEngine(
             statusNote = if (nextHold) "Call on hold" else null
         )
         _activeCall.value = updated
-        scope.launch {
-            _events.emit(CallEvent.CallStateChanged(updated))
-            val sdp = SdpHelper.buildAudioSdp(
-                localIp = client.localIp,
-                localRtpPort = primaryRtp.localRtpPort.takeIf { it > 0 } ?: primaryRtp.prepareLocalSocket(),
-                codecs = activeCodecsForNetwork(currentConfig),
-                hold = nextHold
-            )
-            val cseq = cseqGen.incrementAndGet()
-            val reqUri = call.inviteContactUri.ifBlank { call.remoteUri }
-            val req = SipMessage.formatRequest(
-                method = "INVITE",
-                requestUri = reqUri,
-                headers = listOf(
-                    "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
-                    "Max-Forwards" to "70",
-                    "From" to call.inviteFromHeader,
-                    "To" to call.inviteToHeader,
-                    "Call-ID" to call.callId,
-                    "CSeq" to "$cseq INVITE",
-                    "Contact" to "<sip:${currentConfig.username.trim()}@${client.localIp}:${client.localPort};transport=${activeTransport.sipValue.lowercase()}>",
-                    "Content-Type" to "application/sdp",
-                    "User-Agent" to USER_AGENT
-                ),
-                body = sdp
-            )
-            SipLogger.tx("SIP", "re-INVITE (${if (nextHold) "HOLD" else "RESUME"})")
-            client.send(req)
-        }
+        _events.emit(CallEvent.CallStateChanged(updated))
+        val sdp = SdpHelper.buildAudioSdp(
+            localIp = client.localIp,
+            localRtpPort = primaryRtp.localRtpPort.takeIf { it > 0 } ?: primaryRtp.prepareLocalSocket(),
+            codecs = activeCodecsForNetwork(currentConfig),
+            hold = nextHold
+        )
+        val cseq = cseqGen.incrementAndGet()
+        val reqUri = call.inviteContactUri.ifBlank { call.remoteUri }
+        val req = SipMessage.formatRequest(
+            method = "INVITE",
+            requestUri = reqUri,
+            headers = listOf(
+                "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
+                "Max-Forwards" to "70",
+                "From" to call.inviteFromHeader,
+                "To" to call.inviteToHeader,
+                "Call-ID" to call.callId,
+                "CSeq" to "$cseq INVITE",
+                "Contact" to buildLocalContactUri(client),
+                "Content-Type" to "application/sdp",
+                "User-Agent" to USER_AGENT
+            ),
+            body = sdp
+        )
+        SipLogger.tx("SIP", "re-INVITE (${if (nextHold) "HOLD" else "RESUME"})")
+        client.send(req)
     }
 
     fun sendDtmf(digit: Char) {
@@ -751,10 +779,12 @@ class SipEngine(
         val msg = SipMessage.parse(raw) ?: return
         SipLogger.rx("SIP", msg.summary())
         scope.launch {
-            if (msg.isResponse) {
-                handleResponse(msg)
-            } else {
-                handleRequest(msg)
+            callStateMutex.withLock {
+                if (msg.isResponse) {
+                    handleResponse(msg)
+                } else {
+                    handleRequest(msg)
+                }
             }
         }
     }
@@ -1020,27 +1050,40 @@ class SipEngine(
     }
 
     private suspend fun handleIncomingInvite(msg: SipMessage) {
-        val callId = msg.callId
+        val callId = msg.callId.trim()
+        val callIdKey = callId.lowercase()
         val now = System.currentTimeMillis()
-        recentlyRejectedCallResponses.entries.removeIf { now - it.value.first > 15_000L }
+        recentlyRejectedCallResponses.entries.removeIf { now - it.value.first > 45_000L }
+        recentlyCancelledCallIds.entries.removeIf { now - it.value.first > 45_000L }
+
+        // If we already received CANCEL or finished this Call-ID, immediately reply 487 and never re-ring on UDP retransmits
+        if (recentlyCancelledCallIds.containsKey(callIdKey)) {
+            val prevSession = recentlyCancelledCallIds[callIdKey]?.second
+            if (prevSession != null) {
+                sendSimpleResponse(prevSession, 487, "Request Terminated")
+            } else {
+                sendResponseForRequest(msg, 487, "Request Terminated")
+            }
+            return
+        }
 
         // If we just rejected this Call-ID, immediately reply 486 Busy Here to UDP INVITE retransmits
-        recentlyRejectedCallResponses[callId]?.let { (_, rejectedSession) ->
+        recentlyRejectedCallResponses[callIdKey]?.let { (_, rejectedSession) ->
             sendBusyHere(rejectedSession)
             return
         }
 
         // Prevent duplicate notifications from SIP UDP INVITE retransmissions
-        if (seenIncomingCallIds.contains(callId)) {
+        if (seenIncomingCallIds.contains(callIdKey)) {
             val active = _activeCall.value
-            if (active?.callId == callId && active.state == SipCallState.INCOMING_RINGING) {
+            if (active != null && active.callId.trim().equals(callId, ignoreCase = true) && active.state == SipCallState.INCOMING_RINGING) {
                 sendSimpleResponse(active, 180, "Ringing")
             }
             return
         }
         val active = _activeCall.value
         // Handle re-INVITE for hold/resume inside active dialog
-        if (active != null && active.callId == callId && active.isLive) {
+        if (active != null && active.callId.trim().equals(callId, ignoreCase = true) && active.isLive) {
             val media = SdpHelper.parseRemoteMedia(msg.body)
             val remoteHeld = media?.direction == "sendonly" || media?.direction == "inactive"
             val updated = active.copy(
@@ -1108,7 +1151,7 @@ class SipEngine(
             return
         }
 
-        seenIncomingCallIds.add(callId)
+        seenIncomingCallIds.add(callIdKey)
         val remoteMedia = SdpHelper.parseRemoteMedia(msg.body)
         val codec = if (remoteMedia != null) {
             SdpHelper.chooseNegotiatedCodec(remoteMedia, activeCodecsForNetwork(currentConfig))
@@ -1138,7 +1181,7 @@ class SipEngine(
             inviteContactUri = SipMessage.extractUri(msg.contact)
         )
 
-        // Reply 180 Ringing immediately
+        // Reply 180 Ringing immediately with Contact header so proxies route CANCEL reliably
         sendSimpleResponse(session, 180, "Ringing")
 
         if (active?.isLive == true) {
@@ -1150,21 +1193,44 @@ class SipEngine(
             }
         } else {
             _activeCall.value = session
+            startIncomingRingTimeoutWatchdog(callIdKey)
             _events.emit(CallEvent.IncomingCall(session))
+        }
+    }
+
+    private fun startIncomingRingTimeoutWatchdog(callIdKey: String) {
+        incomingRingTimeoutJob?.cancel()
+        incomingRingTimeoutJob = scope.launch {
+            delay(60_000L)
+            callStateMutex.withLock {
+                val active = _activeCall.value
+                if (active != null &&
+                    active.callId.trim().equals(callIdKey, ignoreCase = true) &&
+                    active.state == SipCallState.INCOMING_RINGING
+                ) {
+                    SipLogger.warn("CALL", "Incoming call ring timeout (Call-ID=${active.callId.take(14)})")
+                    sendSimpleResponse(active, 408, "Request Timeout")
+                    finishActiveCallLocked(outcome = "MISSED", reason = "Ring timeout")
+                }
+            }
         }
     }
 
     private suspend fun handleIncomingCancel(msg: SipMessage) {
         // Immediately acknowledge CANCEL and send 487 to stop any ghost ringing!
+        val cancelCallId = msg.callId.trim()
+        val callIdKey = cancelCallId.lowercase()
         sendResponseForRequest(msg, 200, "OK")
         val call = _activeCall.value
         val waiting = _waitingCall.value
         when {
-            call != null && call.callId == msg.callId -> {
+            call != null && call.callId.trim().equals(cancelCallId, ignoreCase = true) -> {
+                recentlyCancelledCallIds[callIdKey] = System.currentTimeMillis() to call
                 sendSimpleResponse(call, 487, "Request Terminated")
-                finishActiveCall(outcome = "MISSED", reason = "Caller cancelled")
+                finishActiveCallLocked(outcome = "MISSED", reason = "Caller cancelled")
             }
-            waiting != null && waiting.callId == msg.callId -> {
+            waiting != null && waiting.callId.trim().equals(cancelCallId, ignoreCase = true) -> {
+                recentlyCancelledCallIds[callIdKey] = System.currentTimeMillis() to waiting
                 sendSimpleResponse(waiting, 487, "Request Terminated")
                 _events.emit(
                     CallEvent.CallEnded(
@@ -1176,19 +1242,43 @@ class SipEngine(
                 )
                 _waitingCall.value = null
             }
+            else -> {
+                // Record early/out-of-order CANCEL so subsequent INVITE retransmission immediately replies 487 without ringing
+                if (callIdKey.isNotEmpty()) {
+                    recentlyCancelledCallIds.putIfAbsent(callIdKey, System.currentTimeMillis() to null)
+                }
+            }
         }
     }
 
     private suspend fun handleIncomingBye(msg: SipMessage) {
         sendResponseForRequest(msg, 200, "OK")
+        val byeCallId = msg.callId.trim()
+        val callIdKey = byeCallId.lowercase()
         val call = _activeCall.value
-        if (call != null && call.callId == msg.callId) {
-            val outcome = if (call.connectedAtMs != null) {
-                if (call.direction == SipCallDirection.INCOMING) "INCOMING" else "OUTGOING"
-            } else {
-                if (call.direction == SipCallDirection.INCOMING) "MISSED" else "OUTGOING"
+        val waiting = _waitingCall.value
+        when {
+            call != null && call.callId.trim().equals(byeCallId, ignoreCase = true) -> {
+                recentlyCancelledCallIds[callIdKey] = System.currentTimeMillis() to call
+                val outcome = if (call.connectedAtMs != null) {
+                    if (call.direction == SipCallDirection.INCOMING) "INCOMING" else "OUTGOING"
+                } else {
+                    if (call.direction == SipCallDirection.INCOMING) "MISSED" else "OUTGOING"
+                }
+                finishActiveCallLocked(outcome = outcome, reason = "Remote party hung up")
             }
-            finishActiveCall(outcome = outcome, reason = "Remote party hung up")
+            waiting != null && waiting.callId.trim().equals(byeCallId, ignoreCase = true) -> {
+                recentlyCancelledCallIds[callIdKey] = System.currentTimeMillis() to waiting
+                _events.emit(
+                    CallEvent.CallEnded(
+                        session = waiting.copy(state = SipCallState.ENDED),
+                        outcome = "MISSED",
+                        durationSec = 0,
+                        reason = "Caller cancelled"
+                    )
+                )
+                _waitingCall.value = null
+            }
         }
     }
 
@@ -1209,6 +1299,16 @@ class SipEngine(
         reason: String,
         carrierAnnouncement: CarrierAnnouncement? = null
     ) {
+        finishActiveCallLocked(outcome, reason, carrierAnnouncement)
+    }
+
+    private suspend fun finishActiveCallLocked(
+        outcome: String,
+        reason: String,
+        carrierAnnouncement: CarrierAnnouncement? = null
+    ) {
+        incomingRingTimeoutJob?.cancel()
+        incomingRingTimeoutJob = null
         primaryRtp.stop()
         val call = _activeCall.value ?: return
         val durationSec = call.connectedAtMs?.let {
@@ -1216,9 +1316,18 @@ class SipEngine(
         } ?: 0
         val ended = call.copy(state = SipCallState.ENDED, isRecording = false, statusNote = reason)
         _activeCall.value = null
-        seenIncomingCallIds.remove(call.callId)
+        val key = call.callId.trim().lowercase()
+        recentlyCancelledCallIds[key] = System.currentTimeMillis() to ended
+        seenIncomingCallIds.remove(key)
         SipLogger.info("CALL", "Call ended: $outcome (${durationSec}s) — $reason")
         _events.emit(CallEvent.CallEnded(ended, outcome, durationSec, reason, carrierAnnouncement))
+    }
+
+    private fun buildLocalContactUri(client: SipTransportClient): String {
+        val contactHost = registerPublicIp?.let { SipMessage.formatHostForUri(it) }
+            ?: SipMessage.formatHostForUri(client.localIp)
+        val contactPort = registerPublicPort ?: client.localPort
+        return "<sip:${currentConfig.username.trim()}@$contactHost:$contactPort;transport=${activeTransport.sipValue.lowercase()}>"
     }
 
     private suspend fun sendBye(call: SipCallSession, client: SipTransportClient) {
@@ -1261,7 +1370,7 @@ class SipEngine(
     }
 
     private suspend fun sendBusyHere(call: SipCallSession, onAnotherCall: Boolean = false) {
-        recentlyRejectedCallResponses[call.callId] = System.currentTimeMillis() to call
+        recentlyRejectedCallResponses[call.callId.trim().lowercase()] = System.currentTimeMillis() to call
         sendSimpleResponse(
             call = call,
             code = 486,
@@ -1277,7 +1386,7 @@ class SipEngine(
         extraHeaders: List<Pair<String, String>> = emptyList()
     ) {
         val client = transportClient ?: return
-        val raw = buildSessionResponse(call, code, reason, extraHeaders)
+        val raw = buildSessionResponse(call, code, reason, extraHeaders, buildLocalContactUri(client))
         SipLogger.tx("SIP", "$code $reason (Call-ID=${call.callId.take(14)})")
         client.send(raw)
     }
@@ -1465,7 +1574,8 @@ class SipEngine(
             call: SipCallSession,
             code: Int,
             reason: String,
-            extraHeaders: List<Pair<String, String>> = emptyList()
+            extraHeaders: List<Pair<String, String>> = emptyList(),
+            contactUri: String? = null
         ): String {
             val headers = mutableListOf<Pair<String, String>>()
             call.inviteViaHeaders.forEach { headers.add("Via" to it) }
@@ -1476,6 +1586,10 @@ class SipEngine(
             )
             headers.add("Call-ID" to call.callId)
             headers.add("CSeq" to "${call.inviteCSeq} INVITE")
+            if (!contactUri.isNullOrBlank()) {
+                headers.add("Contact" to contactUri)
+            }
+            headers.add("Allow" to ALLOW_HEADER)
             headers.add("User-Agent" to USER_AGENT)
             headers.addAll(extraHeaders)
             return SipMessage.formatResponse(code, reason, headers)

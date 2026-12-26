@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccessibilityNew
@@ -27,8 +29,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material.icons.rounded.Swipe
@@ -44,13 +45,16 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,51 +62,44 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.AppPreferences
 import com.example.sip.NetworkTier
-import com.example.sip.RegistrationPhase
 import com.example.sip.SipAccountConfig
 import com.example.sip.SipRegistrationState
 import com.example.ui.SubScreen
 import com.example.ui.components.CodecMode
 import com.example.ui.components.SheetChoicePill
-import com.example.ui.components.SipStatusPill
 import com.example.ui.components.codecModeOf
 import com.example.ui.theme.CallGreen
-import com.example.ui.theme.CallRed
 import com.example.ui.theme.ThemeMode
 
+/**
+ * Profile tab: focuses cleanly on SIP account management, Live Balance, Recharge & Recent CDR.
+ */
 @Composable
-fun SettingsScreen(
+fun ProfileScreen(
     accountConfig: SipAccountConfig,
     registrationState: SipRegistrationState,
     liveBalance: com.example.sip.LiveBalanceState,
     recentCdrs: List<com.example.sip.CdrRecord>,
-    networkTier: NetworkTier,
-    preferences: AppPreferences,
-    blockedCount: Int,
-    onOpenSubScreen: (SubScreen) -> Unit,
     onOpenAddSipSheet: () -> Unit,
+    onOpenAllSettings: () -> Unit,
     onRegister: () -> Unit,
     onPing: () -> Unit,
     onSync: () -> Unit,
     onCall: (String) -> Unit,
     onDeleteAccount: () -> Unit,
-    onSetCodecMode: (CodecMode) -> Unit,
-    onSetLowDataMode: (Boolean) -> Unit,
-    onSetThemeMode: (ThemeMode) -> Unit,
-    onCheckForUpdates: () -> Unit,
-    onOpenHelpAndFeedback: () -> Unit = {},
     onOpenRecharge: (() -> Unit)? = null,
     isSyncing: Boolean = false,
     contentPadding: PaddingValues
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val activeCodecMode = codecModeOf(accountConfig)
     val hasAccount = accountConfig.username.isNotBlank() && accountConfig.domain.isNotBlank()
     val portalHost = com.example.data.PortalSyncHelper.portalHostFromConfig(accountConfig)
     val openRecharge: () -> Unit = {
@@ -114,7 +111,9 @@ fun SettingsScreen(
                     com.example.data.PortalSyncHelper.defaultRechargeUrl(accountConfig)
                 } else it
             }
-            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+            runCatching {
+                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+            }
         }
     }
 
@@ -168,7 +167,6 @@ fun SettingsScreen(
             }
         }
 
-        // Screenshot-matched Profile / SIP Account Card
         if (!hasAccount) {
             item {
                 Surface(
@@ -269,43 +267,108 @@ fun SettingsScreen(
             }
         }
 
-        // Screenshot-matched Audio & Calling Preferences Card
         item {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_audio_prefs_card")
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+            SettingsRow(
+                icon = Icons.Rounded.Settings,
+                title = "Settings",
+                subtitle = "Audio, Caller ID, Recording, Sounds, Notifications & Updates",
+                tag = "profile_open_settings_button",
+                onClick = onOpenAllSettings
+            )
+        }
+    }
+}
+
+/**
+ * Full dedicated Settings screen housing all app & calling preferences.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    accountConfig: SipAccountConfig,
+    networkTier: NetworkTier,
+    preferences: AppPreferences,
+    blockedCount: Int,
+    onOpenSubScreen: (SubScreen) -> Unit,
+    onSetCodecMode: (CodecMode) -> Unit,
+    onSetLowDataMode: (Boolean) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onOpenHelpAndFeedback: () -> Unit = {},
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val activeCodecMode = codecModeOf(accountConfig)
+    val hasAccount = accountConfig.username.isNotBlank() && accountConfig.domain.isNotBlank()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back)
+                        )
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = innerPadding.calculateTopPadding() + 8.dp,
+                bottom = innerPadding.calculateBottomPadding() + 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_audio_prefs_card")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                            modifier = Modifier.size(36.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "Audio & Calling Preferences",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Active network: ${networkTier.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        Text(
-                            text = "Audio & Calling Preferences",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -592,6 +655,7 @@ fun SettingsScreen(
             )
         }
     }
+}
 }
 
 @Composable

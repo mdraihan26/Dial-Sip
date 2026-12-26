@@ -59,10 +59,11 @@ enum class AppTab(val label: String) {
     RECENTS("Recents"),
     DIALPAD("Dialpad"),
     CONTACTS("Contacts"),
-    SETTINGS("Settings")
+    PROFILE("Profile")
 }
 
 sealed class SubScreen {
+    data object AppSettings : SubScreen()
     data object SipAccount : SubScreen()
     data object BillingAndCdr : SubScreen()
     data object AudioAndCodecs : SubScreen()
