@@ -352,13 +352,13 @@ class SipEngine(
     fun declineWaitingCall() {
         val waiting = _waitingCall.value ?: return
         scope.launch {
-            sendSimpleResponse(waiting, 486, "Busy Here")
+            sendSimpleResponse(waiting, 486, "Subscriber Busy - Byasto ache")
             _events.emit(
                 CallEvent.CallEnded(
                     session = waiting.copy(state = SipCallState.ENDED),
                     outcome = "REJECTED",
                     durationSec = 0,
-                    reason = "Declined while on another call"
+                    reason = "Subscriber busy"
                 )
             )
             _waitingCall.value = null
@@ -371,8 +371,8 @@ class SipEngine(
         scope.launch {
             when {
                 call.direction == SipCallDirection.INCOMING && call.state == SipCallState.INCOMING_RINGING -> {
-                    sendSimpleResponse(call, 603, "Decline")
-                    finishActiveCall(outcome = "REJECTED", reason = "Call declined")
+                    sendSimpleResponse(call, 486, "Subscriber Busy - Byasto ache")
+                    finishActiveCall(outcome = "REJECTED", reason = "Call declined - Subscriber busy")
                 }
                 call.direction == SipCallDirection.OUTGOING &&
                     (call.state == SipCallState.DIALING || call.state == SipCallState.OUTGOING_RINGING) -> {
