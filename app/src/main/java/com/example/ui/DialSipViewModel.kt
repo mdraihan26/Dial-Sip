@@ -406,8 +406,14 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveAccountAndRegister(config: SipAccountConfig) {
         _showAddSipSheet.value = false
-        app.saveAccountAndConnect(config)
-        seedLocalBalanceIfPresent(config)
+        val domain = config.domain.trim().ifBlank { "amarip.net" }
+        val updated = config.copy(
+            rechargeUrl = config.rechargeUrl.trim().ifBlank { "https://$domain/#recharge" },
+            balanceApiUrl = config.balanceApiUrl.trim().ifBlank { "https://$domain" },
+            cdrApiUrl = config.cdrApiUrl.trim().ifBlank { "https://$domain" }
+        )
+        app.saveAccountAndConnect(updated)
+        seedLocalBalanceIfPresent(updated)
         refreshBalanceAndCdr(silent = true)
     }
 

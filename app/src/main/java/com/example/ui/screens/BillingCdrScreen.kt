@@ -66,11 +66,19 @@ fun BillingCdrScreen(
     val context = LocalContext.current
 
     var showApiForm by remember { mutableStateOf(!accountConfig.hasBalanceApi && !accountConfig.hasCdrApi) }
-    var balanceUrl by remember(accountConfig) { mutableStateOf(accountConfig.balanceApiUrl) }
-    var cdrUrl by remember(accountConfig) { mutableStateOf(accountConfig.cdrApiUrl) }
-    var rechargeUrl by remember(accountConfig) { mutableStateOf(accountConfig.rechargeUrl) }
+    var balanceUrl by remember(accountConfig) { mutableStateOf(accountConfig.balanceApiUrl.ifBlank { "https://${accountConfig.domain.ifBlank { "amarip.net" }}" }) }
+    var cdrUrl by remember(accountConfig) { mutableStateOf(accountConfig.cdrApiUrl.ifBlank { "https://${accountConfig.domain.ifBlank { "amarip.net" }}" }) }
+    var rechargeUrl by remember(accountConfig) { mutableStateOf(accountConfig.rechargeUrl.ifBlank { "https://${accountConfig.domain.ifBlank { "amarip.net" }}/#recharge" }) }
     var currency by remember(accountConfig) { mutableStateOf(accountConfig.balanceCurrency.ifBlank { "৳" }) }
     var rateText by remember(accountConfig) { mutableStateOf(accountConfig.ratePerMinute.toString()) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(2000L)
+        val dom = accountConfig.domain.ifBlank { "amarip.net" }
+        if (balanceUrl.isBlank()) balanceUrl = "https://$dom"
+        if (cdrUrl.isBlank()) cdrUrl = "https://$dom"
+        if (rechargeUrl.isBlank()) rechargeUrl = "https://$dom/#recharge"
+    }
 
     val openRecharge: () -> Unit = {
         val url = accountConfig.rechargeUrl.trim()
