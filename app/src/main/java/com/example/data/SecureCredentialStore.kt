@@ -41,12 +41,14 @@ class SecureCredentialStore(context: Context) {
             .putString(KEY_RECHARGE_URL, encrypt(config.rechargeUrl.trim()))
             .putString(KEY_BALANCE_CURRENCY, config.balanceCurrency.trim())
             .putFloat(KEY_RATE_PER_MIN, config.ratePerMinute.toFloat())
+            .putString(KEY_INITIAL_BALANCE, config.initialBalanceText.trim())
+            .putBoolean(KEY_IS_ACTIVE, config.isActiveAccount)
             .apply()
     }
 
     fun loadAccount(): SipAccountConfig {
-        val transportName = prefs.getString(KEY_TRANSPORT, SipTransport.UDP.name)
-        val transport = SipTransport.entries.firstOrNull { it.name == transportName } ?: SipTransport.UDP
+        val transportName = prefs.getString(KEY_TRANSPORT, SipTransport.AUTO.name)
+        val transport = SipTransport.entries.firstOrNull { it.name == transportName } ?: SipTransport.AUTO
         val codecs = prefs.getString(KEY_CODECS, null)
             ?.split(',')
             ?.mapNotNull { name -> SipCodec.entries.firstOrNull { it.name == name.trim() } }
@@ -57,21 +59,23 @@ class SecureCredentialStore(context: Context) {
             username = decrypt(prefs.getString(KEY_USERNAME, "").orEmpty()),
             password = decrypt(prefs.getString(KEY_PASSWORD, "").orEmpty()),
             authUsername = decrypt(prefs.getString(KEY_AUTH_USER, "").orEmpty()),
-            domain = prefs.getString(KEY_DOMAIN, "amarip.net").orEmpty().ifBlank { "amarip.net" },
+            domain = prefs.getString(KEY_DOMAIN, "").orEmpty(),
             serverHost = prefs.getString(KEY_SERVER_HOST, "").orEmpty(),
-            port = prefs.getString(KEY_PORT, "").orEmpty(),
+            port = prefs.getString(KEY_PORT, "5060").orEmpty().ifBlank { "5060" },
             transport = transport,
             displayName = prefs.getString(KEY_DISPLAY_NAME, "").orEmpty(),
             registrationExpirySec = prefs.getInt(KEY_EXPIRY, 120),
             keepAliveIntervalSec = prefs.getInt(KEY_KEEPALIVE, 25),
             enabledCodecs = codecs,
             autoCodecByNetwork = prefs.getBoolean(KEY_AUTO_CODEC, true),
-            lowBandwidthMode = prefs.getBoolean(KEY_LOW_BW, false),
+            lowBandwidthMode = prefs.getBoolean(KEY_LOW_BW, true),
             balanceApiUrl = decrypt(prefs.getString(KEY_BALANCE_API_URL, "").orEmpty()),
             cdrApiUrl = decrypt(prefs.getString(KEY_CDR_API_URL, "").orEmpty()),
             rechargeUrl = decrypt(prefs.getString(KEY_RECHARGE_URL, "").orEmpty()),
             balanceCurrency = prefs.getString(KEY_BALANCE_CURRENCY, "৳").orEmpty().ifBlank { "৳" },
-            ratePerMinute = prefs.getFloat(KEY_RATE_PER_MIN, 0.30f).toDouble().takeIf { it > 0.0 } ?: 0.30
+            ratePerMinute = prefs.getFloat(KEY_RATE_PER_MIN, 0.30f).toDouble().takeIf { it > 0.0 } ?: 0.30,
+            initialBalanceText = prefs.getString(KEY_INITIAL_BALANCE, "").orEmpty(),
+            isActiveAccount = prefs.getBoolean(KEY_IS_ACTIVE, true)
         )
     }
 
@@ -151,5 +155,7 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_RECHARGE_URL = "recharge_url"
         private const val KEY_BALANCE_CURRENCY = "balance_currency"
         private const val KEY_RATE_PER_MIN = "rate_per_min"
+        private const val KEY_INITIAL_BALANCE = "initial_balance"
+        private const val KEY_IS_ACTIVE = "is_active"
     }
 }

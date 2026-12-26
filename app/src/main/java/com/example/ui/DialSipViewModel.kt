@@ -24,9 +24,11 @@ import com.example.sip.LiveBalanceState
 import com.example.sip.NetworkTier
 import com.example.sip.SipAccountConfig
 import com.example.sip.SipCallSession
+import com.example.sip.SipCodec
 import com.example.sip.SipDiagnosticEntry
 import com.example.sip.SipLogger
 import com.example.sip.SipRegistrationState
+import com.example.ui.components.CodecMode
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -134,9 +136,13 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
+    private val _showAddSipSheet = MutableStateFlow(false)
+    val showAddSipSheet: StateFlow<Boolean> = _showAddSipSheet.asStateFlow()
+
     private var lastUpdateCheckMs: Long = 0L
 
     init {
+        seedLocalBalanceIfPresent(app.accountConfig.value)
         checkForAppUpdate(silent = true)
         // Automatic Live Balance & CDR sync loop (every 30s)
         viewModelScope.launch {
@@ -238,13 +244,38 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
         _historyFilter.value = filter
     }
 
+    fun openAddSipSheet() {
+        _showAddSipSheet.value = true
+    }
+
+    fun closeAddSipSheet() {
+        _showAddSipSheet.value = false
+    }
+
+    private fun seedLocalBalanceIfPresent(config: SipAccountConfig) {
+        val localBal = config.initialBalanceText.trim()
+        if (localBal.isNotEmpty() && !config.hasBalanceApi) {
+            _liveBalance.value = LiveBalanceState(
+                phase = BalancePhase.LOADED,
+                amountText = localBal,
+                currency = config.balanceCurrency.ifBlank { "৳" },
+                updatedAtMs = System.currentTimeMillis(),
+                sourceNote = "Local account balance"
+            )
+        }
+    }
+
     fun refreshBalance() {
         val cfg = app.accountConfig.value
         if (!cfg.hasBalanceApi) {
-            _liveBalance.value = LiveBalanceState(
-                phase = BalancePhase.UNCONFIGURED,
-                sourceNote = "Add your amarip.net Balance API URL to show live credit"
-            )
+            if (cfg.initialBalanceText.isNotBlank()) {
+                seedLocalBalanceIfPresent(cfg)
+            } else {
+                _liveBalance.value = LiveBalanceState(
+                    phase = BalancePhase.UNCONFIGURED,
+                    sourceNote = "Add your Balance API URL or local balance in Account settings"
+                )
+            }
             return
         }
         viewModelScope.launch {
@@ -313,15 +344,30 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveAccountAndRegister(config: SipAccountConfig) {
+        _showAddSipSheet.value = false
         app.saveAccountAndConnect(config)
+        seedLocalBalanceIfPresent(config)
         refreshBalanceAndCdr(silent = true)
-        viewModelScope.launch {
-            if (config.isConfigured) {
-                _snackbarMessage.emit("Connecting to ${config.effectiveHost}:${config.effectivePort}…")
-            } else {
-                _snackbarMessage.emit("Please complete username, password, domain, and port")
-            }
+    }
+
+    fun setCodecMode(mode: CodecMode) {
+        val codecs = when (mode) {
+            CodecMode.AUTO -> listOf(SipCodec.PCMU, SipCodec.PCMA)
+            CodecMode.PCMU -> listOf(SipCodec.PCMU, SipCodec.PCMA)
+            CodecMode.PCMA -> listOf(SipCodec.PCMA, SipCodec.PCMU)
         }
+        val updated = app.accountConfig.value.copy(
+            enabledCodecs = codecs,
+            autoCodecByNetwork = mode == CodecMode.AUTO
+        )
+        app.credentialStore.saveAccount(updated)
+        app.updateAccountConfigInMemory(updated)
+    }
+
+    fun setLowDataMode(enabled: Boolean) {
+        val updated = app.accountConfig.value.copy(lowBandwidthMode = enabled)
+        app.credentialStore.saveAccount(updated)
+        app.updateAccountConfigInMemory(updated)
     }
 
     fun disconnectAccount() {
@@ -332,7 +378,7 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     fun reconnectNow() {
         val cfg = app.accountConfig.value
         if (!cfg.isConfigured) {
-            openSubScreen(SubScreen.SipAccount)
+            openAddSipSheet()
             return
         }
         app.ensureSipRegisteredIfConfigured(forceReconnect = true)

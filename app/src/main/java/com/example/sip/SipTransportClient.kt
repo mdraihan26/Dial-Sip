@@ -40,7 +40,7 @@ class SipTransportClient(
 
     val isConnected: Boolean
         get() = running.get() && when (transport) {
-            SipTransport.UDP -> udpSocket?.isClosed == false
+            SipTransport.UDP, SipTransport.AUTO -> udpSocket?.isClosed == false
             SipTransport.TCP, SipTransport.TLS -> tcpSocket?.isConnected == true && tcpSocket?.isClosed == false
         }
 
@@ -50,7 +50,7 @@ class SipTransportClient(
             val resolved = InetAddress.getByName(host)
             remoteAddress = resolved
             when (transport) {
-                SipTransport.UDP -> {
+                SipTransport.UDP, SipTransport.AUTO -> {
                     val sock = DatagramSocket()
                     sock.soTimeout = 1500
                     sock.connect(resolved, port)
@@ -99,7 +99,7 @@ class SipTransportClient(
             val bytes = rawMessage.toByteArray(Charsets.UTF_8)
             synchronized(sendLock) {
                 when (transport) {
-                    SipTransport.UDP -> {
+                    SipTransport.UDP, SipTransport.AUTO -> {
                         val sock = udpSocket ?: error("UDP socket closed")
                         val addr = remoteAddress ?: error("Remote address unresolved")
                         sock.send(DatagramPacket(bytes, bytes.size, addr, port))
@@ -131,7 +131,7 @@ class SipTransportClient(
     private fun startReaderLoop() {
         readThread = Thread({
             when (transport) {
-                SipTransport.UDP -> readUdpLoop()
+                SipTransport.UDP, SipTransport.AUTO -> readUdpLoop()
                 SipTransport.TCP, SipTransport.TLS -> readStreamLoop()
             }
         }, "DialSip-Reader-${transport.sipValue}").apply {

@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_dialsip_fg_1798304961596"
+        android:drawable="@drawable/ic_dialsip_logo_1798308391268"
         android:gravity="center" />
 </layer-list>

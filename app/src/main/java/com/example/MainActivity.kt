@@ -64,9 +64,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppUpdateState
+import com.example.sip.RegistrationPhase
 import com.example.ui.AppTab
 import com.example.ui.DialSipViewModel
 import com.example.ui.SubScreen
+import com.example.ui.components.AddSipAccountSheet
+import com.example.ui.components.DialSipLogo
 import com.example.ui.components.ForceUpdateDialog
 import com.example.ui.components.SipStatusPill
 import com.example.ui.screens.AppearanceAndSoundScreen
@@ -163,6 +166,7 @@ private fun DialSipRoot(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val showAddSipSheet by viewModel.showAddSipSheet.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -177,6 +181,14 @@ private fun DialSipRoot(
             info = forcedUpdate,
             onUpdateNow = { onOpenUpdateUrl(forcedUpdate.downloadUrl) },
             onQuitApp = onQuitApp
+        )
+    }
+
+    if (showAddSipSheet) {
+        AddSipAccountSheet(
+            initialConfig = accountConfig,
+            onDismiss = viewModel::closeAddSipSheet,
+            onSave = viewModel::saveAccountAndRegister
         )
     }
 
@@ -202,7 +214,7 @@ private fun DialSipRoot(
                 cdrError = cdrError,
                 onRegister = viewModel::reconnectNow,
                 onPing = viewModel::pingSipServer,
-                onEditAccount = { viewModel.openSubScreen(SubScreen.SipAccount) },
+                onEditAccount = viewModel::openAddSipSheet,
                 onDeleteAccount = viewModel::clearAccount,
                 onSaveApiConfig = viewModel::saveBillingApiConfig,
                 onCall = viewModel::placeCall,
@@ -333,56 +345,81 @@ private fun DialSipRoot(
                             }
                         }
 
-                        // Google Phone signature rounded search bar + SIP status pill
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 1.dp,
+                        // Branded header matching Dial Sip logo + Add SIP / Status pill
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(54.dp)
+                                .padding(bottom = if (selectedTab == AppTab.SETTINGS) 2.dp else 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
+                            DialSipLogo(size = 32.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Dial Sip",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SipStatusPill(
+                                state = regState,
+                                onClick = {
+                                    if (regState.phase == RegistrationPhase.UNCONFIGURED) {
+                                        viewModel.openAddSipSheet()
+                                    } else {
+                                        viewModel.openSubScreen(SubScreen.Diagnostics)
+                                    }
+                                }
+                            )
+                        }
+
+                        if (selectedTab != AppTab.SETTINGS) {
+                            // Google Phone signature rounded search bar
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                tonalElevation = 1.dp,
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(start = 16.dp, end = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .fillMaxWidth()
+                                    .height(52.dp)
                             ) {
-                                Icon(
-                                    Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Dial Sip • Search",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 16.dp, end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search contacts & numbers",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = searchQuery,
+                                            onValueChange = viewModel::setSearchQuery,
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier.fillMaxWidth().testTag("top_search_input")
                                         )
                                     }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = viewModel::setSearchQuery,
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        modifier = Modifier.fillMaxWidth().testTag("top_search_input")
-                                    )
-                                }
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                        }
                                     }
                                 }
-                                SipStatusPill(
-                                    state = regState,
-                                    onClick = { viewModel.openSubScreen(SubScreen.Diagnostics) }
-                                )
                             }
                         }
                     }
@@ -424,7 +461,7 @@ private fun DialSipRoot(
                             onReportSpam = viewModel::reportSpam,
                             onRegister = viewModel::reconnectNow,
                             onPing = viewModel::pingSipServer,
-                            onEditAccount = { viewModel.openSubScreen(SubScreen.SipAccount) },
+                            onEditAccount = viewModel::openAddSipSheet,
                             onDeleteAccount = viewModel::clearAccount,
                             onOpenBillingAndCdr = { viewModel.openSubScreen(SubScreen.BillingAndCdr) },
                             contentPadding = innerPadding
@@ -456,6 +493,11 @@ private fun DialSipRoot(
                             preferences = prefs,
                             blockedCount = blocked.size,
                             onOpenSubScreen = viewModel::openSubScreen,
+                            onOpenAddSipSheet = viewModel::openAddSipSheet,
+                            onDeleteAccount = viewModel::clearAccount,
+                            onSetCodecMode = viewModel::setCodecMode,
+                            onSetLowDataMode = viewModel::setLowDataMode,
+                            onSetThemeMode = viewModel::setThemeMode,
                             onCheckForUpdates = { viewModel.checkForAppUpdate(silent = false) },
                             contentPadding = innerPadding
                         )

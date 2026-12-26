@@ -81,6 +81,9 @@ class SipEngine(
 
     @Volatile
     private var manualDisconnect = false
+    @Volatile
+    private var activeTransport: SipTransport = SipTransport.UDP
+    private var autoFailoverTriedTcp = false
     private var reconnectAttempt = 0
     private var lastRegisteredEndpoint = ""
 
@@ -111,7 +114,8 @@ class SipEngine(
             return
         }
 
-        val targetEndpoint = "${config.effectiveHost}:${config.effectivePort}/${config.transport.sipValue}"
+        val resolvedTransport = if (config.transport == SipTransport.AUTO) activeTransport else config.transport
+        val targetEndpoint = "${config.effectiveHost}:${config.effectivePort}/${resolvedTransport.sipValue}"
         if (!forceReconnect && _registrationState.value.isOnline && targetEndpoint == lastRegisteredEndpoint && transportClient?.isConnected == true) {
             SipLogger.info("SIP", "Already registered on $targetEndpoint — skipping unnecessary reconnect")
             return
@@ -119,7 +123,12 @@ class SipEngine(
 
         manualDisconnect = false
         reconnectAttempt = 0
-        connectAndRegister(config)
+        autoFailoverTriedTcp = false
+        activeTransport = when (config.transport) {
+            SipTransport.AUTO -> SipTransport.UDP
+            else -> config.transport
+        }
+        connectAndRegister(config, activeTransport)
     }
 
     fun unregisterAndDisconnect() {
@@ -147,7 +156,7 @@ class SipEngine(
                 method = "OPTIONS",
                 requestUri = "sip:${cfg.domain.trim()}",
                 headers = listOf(
-                    "Via" to "SIP/2.0/${cfg.transport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
+                    "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
                     "Max-Forwards" to "70",
                     "From" to "<$fromUri>;tag=${SipMessage.generateToken(5)}",
                     "To" to "<sip:${cfg.domain.trim()}>",
@@ -222,13 +231,13 @@ class SipEngine(
                 method = "INVITE",
                 requestUri = remoteUri,
                 headers = listOf(
-                    "Via" to "SIP/2.0/${cfg.transport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
+                    "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
                     "Max-Forwards" to "70",
                     "From" to fromHeader,
                     "To" to toHeader,
                     "Call-ID" to callId,
                     "CSeq" to "$cseq INVITE",
-                    "Contact" to "<sip:${cfg.username.trim()}@${client.localIp}:${client.localPort};transport=${cfg.transport.sipValue.lowercase()}>",
+                    "Contact" to "<sip:${cfg.username.trim()}@${client.localIp}:${client.localPort};transport=${activeTransport.sipValue.lowercase()}>",
                     "Supported" to "replaces, timer",
                     "Allow" to ALLOW_HEADER,
                     "User-Agent" to USER_AGENT,
@@ -267,7 +276,7 @@ class SipEngine(
             headers.add("To" to toWithTag)
             headers.add("Call-ID" to call.callId)
             headers.add("CSeq" to "${call.inviteCSeq} INVITE")
-            headers.add("Contact" to "<sip:${cfg.username.trim()}@${client.localIp}:${client.localPort};transport=${cfg.transport.sipValue.lowercase()}>")
+            headers.add("Contact" to "<sip:${cfg.username.trim()}@${client.localIp}:${client.localPort};transport=${activeTransport.sipValue.lowercase()}>")
             headers.add("Allow" to ALLOW_HEADER)
             headers.add("User-Agent" to USER_AGENT)
             headers.add("Content-Type" to "application/sdp")
@@ -334,7 +343,7 @@ class SipEngine(
                             method = "CANCEL",
                             requestUri = call.remoteUri,
                             headers = listOf(
-                                "Via" to "SIP/2.0/${currentConfig.transport.sipValue} ${client.localIp}:${client.localPort};branch=${call.inviteBranch};rport",
+                                "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${call.inviteBranch};rport",
                                 "Max-Forwards" to "70",
                                 "From" to call.inviteFromHeader,
                                 "To" to call.inviteToHeader.substringBefore(";tag="),
@@ -397,13 +406,13 @@ class SipEngine(
                 method = "INVITE",
                 requestUri = reqUri,
                 headers = listOf(
-                    "Via" to "SIP/2.0/${currentConfig.transport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
+                    "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
                     "Max-Forwards" to "70",
                     "From" to call.inviteFromHeader,
                     "To" to call.inviteToHeader,
                     "Call-ID" to call.callId,
                     "CSeq" to "$cseq INVITE",
-                    "Contact" to "<sip:${currentConfig.username.trim()}@${client.localIp}:${client.localPort};transport=${currentConfig.transport.sipValue.lowercase()}>",
+                    "Contact" to "<sip:${currentConfig.username.trim()}@${client.localIp}:${client.localPort};transport=${activeTransport.sipValue.lowercase()}>",
                     "Content-Type" to "application/sdp",
                     "User-Agent" to USER_AGENT
                 ),
@@ -427,7 +436,7 @@ class SipEngine(
                 method = "INFO",
                 requestUri = reqUri,
                 headers = listOf(
-                    "Via" to "SIP/2.0/${currentConfig.transport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
+                    "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
                     "Max-Forwards" to "70",
                     "From" to call.inviteFromHeader,
                     "To" to call.inviteToHeader,
@@ -460,7 +469,7 @@ class SipEngine(
                 method = "REFER",
                 requestUri = call.inviteContactUri.ifBlank { call.remoteUri },
                 headers = listOf(
-                    "Via" to "SIP/2.0/${currentConfig.transport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
+                    "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
                     "Max-Forwards" to "70",
                     "From" to call.inviteFromHeader,
                     "To" to call.inviteToHeader,
@@ -492,16 +501,20 @@ class SipEngine(
         }
     }
 
-    private fun connectAndRegister(config: SipAccountConfig) {
+    private fun connectAndRegister(
+        config: SipAccountConfig,
+        transportToUse: SipTransport = if (config.transport == SipTransport.AUTO) activeTransport else config.transport
+    ) {
         cancelKeepAliveAndRefresh()
         reconnectJob?.cancel()
         val host = config.effectiveHost
         val port = config.effectivePort ?: return
+        activeTransport = if (transportToUse == SipTransport.AUTO) SipTransport.UDP else transportToUse
 
         _registrationState.value = _registrationState.value.copy(
             phase = RegistrationPhase.CONNECTING,
-            statusMessage = "Connecting to $host:$port (${config.transport.sipValue})…",
-            activeTransport = config.transport,
+            statusMessage = "Connecting to $host:$port (${activeTransport.sipValue})…",
+            activeTransport = activeTransport,
             activeEndpoint = "$host:$port",
             lastError = null
         )
@@ -511,11 +524,12 @@ class SipEngine(
             val client = SipTransportClient(
                 host = host,
                 port = port,
-                transport = config.transport,
+                transport = activeTransport,
                 onMessageReceived = { raw -> handleIncomingRaw(raw) },
                 onTransportError = { err ->
                     if (!manualDisconnect) {
-                        setRegistrationOffline("Transport error: $err")
+                        if (tryAutoFailover(config, err)) return@SipTransportClient
+                        setRegistrationOffline("Reconnecting…")
                         scheduleReconnect(reason = err)
                     }
                 }
@@ -523,7 +537,8 @@ class SipEngine(
             val result = client.connect()
             if (result.isFailure) {
                 val err = result.exceptionOrNull()?.message ?: "Cannot reach $host:$port"
-                setRegistrationError(err)
+                if (tryAutoFailover(config, err)) return@launch
+                setRegistrationOffline("Offline — retrying automatically")
                 scheduleReconnect(reason = err)
                 return@launch
             }
@@ -533,6 +548,18 @@ class SipEngine(
             registerAuthAttempted = false
             sendRegister(client, expires = resolveExpirySec(config))
         }
+    }
+
+    private fun tryAutoFailover(config: SipAccountConfig, reason: String): Boolean {
+        if (config.transport != SipTransport.AUTO || manualDisconnect) return false
+        if (activeTransport == SipTransport.UDP && !autoFailoverTriedTcp) {
+            autoFailoverTriedTcp = true
+            activeTransport = SipTransport.TCP
+            SipLogger.info("SIP", "AUTO transport switching UDP -> TCP ($reason)")
+            connectAndRegister(config, SipTransport.TCP)
+            return true
+        }
+        return false
     }
 
     private suspend fun sendRegister(
@@ -546,33 +573,41 @@ class SipEngine(
         val cseq = cseqGen.incrementAndGet()
         val branch = SipMessage.generateBranch()
         val headers = mutableListOf(
-            "Via" to "SIP/2.0/${cfg.transport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
+            "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
             "Max-Forwards" to "70",
             "From" to "<$aor>;tag=$registerTag",
             "To" to "<$aor>",
             "Call-ID" to registerCallId,
             "CSeq" to "$cseq REGISTER",
-            "Contact" to "<sip:${cfg.username.trim()}@${client.localIp}:${client.localPort};transport=${cfg.transport.sipValue.lowercase()}>;expires=$expires",
+            "Contact" to "<sip:${cfg.username.trim()}@${client.localIp}:${client.localPort};transport=${activeTransport.sipValue.lowercase()}>;expires=$expires",
             "Expires" to "$expires",
             "Allow" to ALLOW_HEADER,
             "User-Agent" to USER_AGENT
         )
         if (authHeader != null) headers.add(authHeader)
         val raw = SipMessage.formatRequest("REGISTER", regUri, headers)
-        SipLogger.tx("SIP", "REGISTER $regUri (Expires=$expires${if (authHeader != null) ", Auth" else ""})")
+        SipLogger.tx("SIP", "REGISTER $regUri via ${activeTransport.sipValue} (Expires=$expires${if (authHeader != null) ", Auth" else ""})")
         client.send(raw).onFailure { err ->
-            setRegistrationError("REGISTER send failed: ${err.message}")
+            if (tryAutoFailover(cfg, err.message ?: "send failed")) return
+            setRegistrationOffline("Offline — retrying automatically")
             scheduleReconnect(reason = err.message ?: "send error")
             return
         }
         if (expires > 0) {
             registerTimeoutJob?.cancel()
             registerTimeoutJob = scope.launch {
-                val timeoutMs = if (currentNetworkTier == NetworkTier.GEN_2G) 18_000L else 10_000L
+                val timeoutMs = if (cfg.transport == SipTransport.AUTO && !autoFailoverTriedTcp) {
+                    5_000L // Fast failover to TCP if UDP does not reply
+                } else if (currentNetworkTier == NetworkTier.GEN_2G) {
+                    16_000L
+                } else {
+                    9_000L
+                }
                 delay(timeoutMs)
                 if (!_registrationState.value.isOnline && _registrationState.value.phase == RegistrationPhase.CONNECTING) {
-                    SipLogger.warn("SIP", "408 Timeout waiting for REGISTER response")
-                    setRegistrationError("408 Request Timeout — no reply from ${cfg.effectiveHost}:${cfg.effectivePort}")
+                    SipLogger.warn("SIP", "408 Timeout waiting for REGISTER response on ${activeTransport.sipValue}")
+                    if (tryAutoFailover(cfg, "REGISTER timeout")) return@launch
+                    setRegistrationOffline("Waiting for ${cfg.effectiveHost}:${cfg.effectivePort}…")
                     scheduleReconnect(reason = "REGISTER timeout")
                 }
             }
@@ -627,20 +662,21 @@ class SipEngine(
         when {
             code in 200..299 -> {
                 reconnectAttempt = 0
+                autoFailoverTriedTcp = false
                 val grantedExpires = SipMessage.extractContactExpires(msg.contact)
                     ?: msg.expires
                     ?: resolveExpirySec(currentConfig)
                 val safeExpires = grantedExpires.coerceAtLeast(30)
                 val cfg = currentConfig
-                lastRegisteredEndpoint = "${cfg.effectiveHost}:${cfg.effectivePort}/${cfg.transport.sipValue}"
+                lastRegisteredEndpoint = "${cfg.effectiveHost}:${cfg.effectivePort}/${activeTransport.sipValue}"
                 _registrationState.value = SipRegistrationState(
                     phase = RegistrationPhase.REGISTERED,
-                    statusMessage = "Registered on ${cfg.domain} (${cfg.transport.sipValue})",
+                    statusMessage = "Online on ${cfg.domain} (${activeTransport.sipValue})",
                     lastResponseCode = code,
                     lastRegisteredAtMs = System.currentTimeMillis(),
                     nextRefreshInSec = safeExpires,
                     reconnectAttempt = 0,
-                    activeTransport = cfg.transport,
+                    activeTransport = activeTransport,
                     activeEndpoint = "${cfg.effectiveHost}:${cfg.effectivePort}",
                     rttMs = _registrationState.value.rttMs,
                     lastError = null
@@ -770,13 +806,13 @@ class SipEngine(
                     method = "INVITE",
                     requestUri = call.remoteUri,
                     headers = listOf(
-                        "Via" to "SIP/2.0/${currentConfig.transport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
+                        "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
                         "Max-Forwards" to "70",
                         "From" to call.inviteFromHeader,
                         "To" to call.inviteToHeader,
                         "Call-ID" to call.callId,
                         "CSeq" to "$cseq INVITE",
-                        "Contact" to "<sip:${currentConfig.username.trim()}@${client.localIp}:${client.localPort};transport=${currentConfig.transport.sipValue.lowercase()}>",
+                        "Contact" to "<sip:${currentConfig.username.trim()}@${client.localIp}:${client.localPort};transport=${activeTransport.sipValue.lowercase()}>",
                         "Allow" to ALLOW_HEADER,
                         "User-Agent" to USER_AGENT,
                         authHeader,
@@ -1003,7 +1039,7 @@ class SipEngine(
             method = "BYE",
             requestUri = reqUri,
             headers = listOf(
-                "Via" to "SIP/2.0/${currentConfig.transport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
+                "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
                 "Max-Forwards" to "70",
                 "From" to call.inviteFromHeader,
                 "To" to call.inviteToHeader,
@@ -1022,7 +1058,7 @@ class SipEngine(
             method = "ACK",
             requestUri = ackUri,
             headers = listOf(
-                "Via" to "SIP/2.0/${currentConfig.transport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
+                "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=${SipMessage.generateBranch()};rport",
                 "Max-Forwards" to "70",
                 "From" to call.inviteFromHeader,
                 "To" to response.to.ifBlank { call.inviteToHeader },
@@ -1110,12 +1146,11 @@ class SipEngine(
         if (manualDisconnect || !currentConfig.isConfigured || currentNetworkTier == NetworkTier.NONE) return
         reconnectJob?.cancel()
         val backoff = delayMs ?: when (reconnectAttempt) {
-            0 -> 2_000L
-            1 -> 4_000L
-            2 -> 8_000L
-            3 -> 15_000L
-            4 -> 30_000L
-            else -> 60_000L
+            0 -> 1_500L
+            1 -> 3_000L
+            2 -> 6_000L
+            3 -> 12_000L
+            else -> 25_000L
         }
         reconnectAttempt++
         SipLogger.warn("SIP", "Reconnecting in ${backoff / 1000}s (attempt #$reconnectAttempt): $reason")
@@ -1123,7 +1158,9 @@ class SipEngine(
         reconnectJob = scope.launch {
             delay(backoff)
             if (!manualDisconnect && currentNetworkTier != NetworkTier.NONE) {
-                connectAndRegister(currentConfig)
+                autoFailoverTriedTcp = false
+                val nextTransport = if (currentConfig.transport == SipTransport.AUTO) SipTransport.UDP else currentConfig.transport
+                connectAndRegister(currentConfig, nextTransport)
             }
         }
     }

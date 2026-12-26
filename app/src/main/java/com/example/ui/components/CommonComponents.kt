@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,12 +25,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.sip.RegistrationPhase
 import com.example.sip.SipRegistrationState
 import com.example.ui.theme.CallAmber
@@ -51,8 +54,8 @@ fun SipStatusPill(
         targetValue = when (state.phase) {
             RegistrationPhase.REGISTERED -> CallGreen
             RegistrationPhase.CONNECTING -> CallAmber
-            RegistrationPhase.AUTH_FAILED, RegistrationPhase.ERROR -> CallRed
-            RegistrationPhase.OFFLINE, RegistrationPhase.UNCONFIGURED -> MaterialTheme.colorScheme.outline
+            RegistrationPhase.AUTH_FAILED -> CallRed
+            RegistrationPhase.ERROR, RegistrationPhase.OFFLINE, RegistrationPhase.UNCONFIGURED -> MaterialTheme.colorScheme.outline
         },
         label = "sip_status_dot"
     )
@@ -60,9 +63,8 @@ fun SipStatusPill(
         RegistrationPhase.REGISTERED -> "Online"
         RegistrationPhase.CONNECTING -> "Connecting…"
         RegistrationPhase.AUTH_FAILED -> "Auth failed"
-        RegistrationPhase.ERROR -> "Error"
-        RegistrationPhase.OFFLINE -> "Offline"
-        RegistrationPhase.UNCONFIGURED -> "Set up SIP"
+        RegistrationPhase.ERROR, RegistrationPhase.OFFLINE -> "Offline"
+        RegistrationPhase.UNCONFIGURED -> "Add SIP Account"
     }
 
     Surface(
@@ -96,6 +98,21 @@ fun SipStatusPill(
             )
         }
     }
+}
+
+@Composable
+fun DialSipLogo(
+    size: Dp = 32.dp,
+    modifier: Modifier = Modifier
+) {
+    Image(
+        painter = painterResource(id = R.drawable.ic_dialsip_logo_1798308391268),
+        contentDescription = "Dial Sip logo",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+    )
 }
 
 private val avatarPalette = listOf(

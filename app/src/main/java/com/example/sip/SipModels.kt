@@ -1,6 +1,7 @@
 package com.example.sip
 
 enum class SipTransport(val sipValue: String, val label: String, val defaultPortHint: Int) {
+    AUTO("AUTO", "Auto (UDP / TCP failover)", 5060),
     UDP("UDP", "UDP (Lowest latency / 2G friendly)", 5060),
     TCP("TCP", "TCP (Reliable signaling)", 5060),
     TLS("TLS", "TLS (Encrypted signaling)", 5061)
@@ -56,35 +57,37 @@ enum class SipCodec(
 data class SipAccountConfig(
     val username: String = "",
     val password: String = "",
-    val domain: String = "amarip.net",
+    val domain: String = "",
     val serverHost: String = "",
-    val port: String = "",
-    val transport: SipTransport = SipTransport.UDP,
+    val port: String = "5060",
+    val transport: SipTransport = SipTransport.AUTO,
     val displayName: String = "",
     val authUsername: String = "",
     val registrationExpirySec: Int = 120,
     val keepAliveIntervalSec: Int = 25,
     val enabledCodecs: List<SipCodec> = listOf(SipCodec.PCMU, SipCodec.PCMA),
     val autoCodecByNetwork: Boolean = true,
-    val lowBandwidthMode: Boolean = false,
+    val lowBandwidthMode: Boolean = true,
     val balanceApiUrl: String = "",
     val cdrApiUrl: String = "",
     val rechargeUrl: String = "",
     val balanceCurrency: String = "৳",
-    val ratePerMinute: Double = 0.30
+    val ratePerMinute: Double = 0.30,
+    val initialBalanceText: String = "",
+    val isActiveAccount: Boolean = true
 ) {
     val effectiveHost: String
         get() = serverHost.trim().ifBlank { domain.trim() }
 
     val effectivePort: Int?
-        get() = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        get() = port.trim().ifBlank { "5060" }.toIntOrNull()?.takeIf { it in 1..65535 }
 
     val effectiveAuthUser: String
         get() = authUsername.trim().ifBlank { username.trim() }
 
     val isConfigured: Boolean
-        get() = username.trim().isNotEmpty() &&
-            password.isNotEmpty() &&
+        get() = isActiveAccount &&
+            username.trim().isNotEmpty() &&
             domain.trim().isNotEmpty() &&
             effectivePort != null
 
