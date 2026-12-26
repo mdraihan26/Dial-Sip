@@ -646,7 +646,6 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
 
     fun pingSipServer() {
         app.sipEngine.sendOptionsPing()
-        viewModelScope.launch { _snackbarMessage.emit("Sent SIP OPTIONS ping") }
     }
 
     fun clearDiagnostics() = SipLogger.clear()

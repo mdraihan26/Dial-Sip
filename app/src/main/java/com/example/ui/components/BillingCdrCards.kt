@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,7 +77,7 @@ fun AccountLiveBalanceCard(
     balance: LiveBalanceState,
     cdrCount: Int,
     onRegister: () -> Unit,
-    onPing: () -> Unit,
+    onPing: () -> Unit = {},
     onTopUp: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -319,7 +318,7 @@ fun AccountLiveBalanceCard(
             HorizontalDivider(color = cardBorder.copy(alpha = 0.7f))
             Spacer(Modifier.height(6.dp))
 
-            // Action row: Register, Ping, Top Up | Edit, Delete
+            // Action row: Register, Top Up | Edit, Delete (SIP ping runs automatically)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -331,15 +330,7 @@ fun AccountLiveBalanceCard(
                     onClick = onRegister,
                     tag = "balance_register_action"
                 )
-                Spacer(Modifier.width(10.dp))
-                SmallActionText(
-                    icon = Icons.Rounded.NetworkCheck,
-                    label = "Ping",
-                    tint = if (isDark) Color(0xFFD6E4DC) else Color(0xFF1F382B),
-                    onClick = onPing,
-                    tag = "balance_ping_action"
-                )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 SmallActionText(
                     icon = Icons.Rounded.Add,
                     label = "Top Up",

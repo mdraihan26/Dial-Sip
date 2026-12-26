@@ -1,12 +1,16 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
-import android.graphics.Bitmap
+import android.os.Build
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +33,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,6 +55,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private fun safelyDisposeWebView(view: WebView?) {
+    if (view == null) return
+    runCatching {
+        view.stopLoading()
+        view.removeJavascriptInterface("DialSipPortalBridge")
+        view.webChromeClient = null
+        view.webViewClient = WebViewClient()
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PortalWebSyncDialog(
@@ -64,34 +79,29 @@ fun PortalWebSyncDialog(
     var progress by remember { mutableIntStateOf(15) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var syncedOnce by remember { mutableStateOf(false) }
+    var disposed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val handleSnapshot: (String) -> Unit = { payload ->
-        val snap = PortalSyncHelper.parsePortalBridgePayload(
-            jsonPayload = payload,
-            localUser = localUser,
-            fallbackCurrency = currency
-        )
-        if (snap.balanceAmount != null || snap.cdrs.isNotEmpty()) {
-            runCatching { CookieManager.getInstance().flush() }
-            if (!syncedOnce) {
-                syncedOnce = true
-                scope.launch(Dispatchers.Main) {
-                    onSnapshotSynced(snap)
-                    delay(350L)
-                    onDismiss()
+        if (!disposed) {
+            val snap = PortalSyncHelper.parsePortalBridgePayload(
+                jsonPayload = payload,
+                localUser = localUser,
+                fallbackCurrency = currency
+            )
+            if (snap.balanceAmount != null || snap.cdrs.isNotEmpty()) {
+                runCatching { CookieManager.getInstance().flush() }
+                if (!syncedOnce) {
+                    syncedOnce = true
+                    scope.launch(Dispatchers.Main) {
+                        onSnapshotSynced(snap)
+                        delay(350L)
+                        onDismiss()
+                    }
+                } else {
+                    scope.launch(Dispatchers.Main) { onSnapshotSynced(snap) }
                 }
-            } else {
-                scope.launch(Dispatchers.Main) { onSnapshotSynced(snap) }
             }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
-            webViewRef = null
         }
     }
 
@@ -132,7 +142,11 @@ fun PortalWebSyncDialog(
                         )
                     }
                     TextButton(onClick = {
-                        webViewRef?.evaluateJavascript(PortalSyncHelper.EXTRACT_SCRIPT, null)
+                        if (!disposed) {
+                            runCatching {
+                                webViewRef?.evaluateJavascript(PortalSyncHelper.EXTRACT_SCRIPT, null)
+                            }
+                        }
                     }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.size(4.dp))
@@ -164,26 +178,41 @@ fun PortalWebSyncDialog(
                             addJavascriptInterface(PortalBridge(handleSnapshot), "DialSipPortalBridge")
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    progress = newProgress
+                                    if (!disposed) progress = newProgress
                                 }
                             }
                             webViewClient = object : WebViewClient() {
-                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                    view?.evaluateJavascript(PortalSyncHelper.HOOK_SCRIPT, null)
-                                }
-
                                 override fun onPageFinished(view: WebView?, url: String?) {
-                                    view?.evaluateJavascript(PortalSyncHelper.HOOK_SCRIPT, null)
+                                    if (disposed || view == null || webViewRef !== view) return
+                                    runCatching { view.evaluateJavascript(PortalSyncHelper.HOOK_SCRIPT, null) }
                                     scope.launch(Dispatchers.Main) {
                                         listOf(400L, 1200L, 2500L).forEach { waitMs ->
                                             delay(waitMs)
-                                            view?.evaluateJavascript(PortalSyncHelper.EXTRACT_SCRIPT, null)
+                                            if (disposed || webViewRef !== view) return@launch
+                                            runCatching { view.evaluateJavascript(PortalSyncHelper.EXTRACT_SCRIPT, null) }
                                         }
                                     }
+                                }
+
+                                @RequiresApi(Build.VERSION_CODES.O)
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    disposed = true
+                                    safelyDisposeWebView(view)
+                                    webViewRef = null
+                                    scope.launch(Dispatchers.Main) { onDismiss() }
+                                    return true
                                 }
                             }
                             loadUrl(portalUrl)
                         }
+                    },
+                    onRelease = { view ->
+                        disposed = true
+                        safelyDisposeWebView(view)
+                        if (webViewRef === view) webViewRef = null
                     }
                 )
             }
@@ -208,22 +237,15 @@ fun HeadlessPortalSyncHost(
     if (!isActive) return
 
     var resolved by remember(portalUrl) { mutableStateOf(false) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var disposed by remember(portalUrl) { mutableStateOf(false) }
+    var webViewRef by remember(portalUrl) { mutableStateOf<WebView?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(portalUrl) {
         delay(6_000L)
-        if (!resolved) {
+        if (!resolved && !disposed) {
             resolved = true
             onTimeout()
-        }
-    }
-
-    DisposableEffect(portalUrl) {
-        onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
-            webViewRef = null
         }
     }
 
@@ -233,6 +255,7 @@ fun HeadlessPortalSyncHost(
             factory = { ctx ->
                 WebView(ctx).apply {
                     webViewRef = this
+                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(this, true)
@@ -241,7 +264,7 @@ fun HeadlessPortalSyncHost(
                     settings.databaseEnabled = true
                     addJavascriptInterface(
                         PortalBridge { payload ->
-                            if (resolved) return@PortalBridge
+                            if (resolved || disposed) return@PortalBridge
                             val snap = PortalSyncHelper.parsePortalBridgePayload(
                                 jsonPayload = payload,
                                 localUser = localUser,
@@ -256,23 +279,41 @@ fun HeadlessPortalSyncHost(
                         "DialSipPortalBridge"
                     )
                     webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                            view?.evaluateJavascript(PortalSyncHelper.HOOK_SCRIPT, null)
-                        }
-
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            view?.evaluateJavascript(PortalSyncHelper.HOOK_SCRIPT, null)
+                            if (disposed || resolved || view == null || webViewRef !== view) return
+                            runCatching { view.evaluateJavascript(PortalSyncHelper.HOOK_SCRIPT, null) }
                             scope.launch(Dispatchers.Main) {
                                 listOf(500L, 1400L, 2800L).forEach { waitMs ->
-                                    if (resolved) return@launch
+                                    if (resolved || disposed || webViewRef !== view) return@launch
                                     delay(waitMs)
-                                    view?.evaluateJavascript(PortalSyncHelper.EXTRACT_SCRIPT, null)
+                                    if (resolved || disposed || webViewRef !== view) return@launch
+                                    runCatching { view.evaluateJavascript(PortalSyncHelper.EXTRACT_SCRIPT, null) }
                                 }
                             }
+                        }
+
+                        @RequiresApi(Build.VERSION_CODES.O)
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?
+                        ): Boolean {
+                            disposed = true
+                            safelyDisposeWebView(view)
+                            if (webViewRef === view) webViewRef = null
+                            if (!resolved) {
+                                resolved = true
+                                scope.launch(Dispatchers.Main) { onTimeout() }
+                            }
+                            return true
                         }
                     }
                     loadUrl(portalUrl)
                 }
+            },
+            onRelease = { view ->
+                disposed = true
+                safelyDisposeWebView(view)
+                if (webViewRef === view) webViewRef = null
             }
         )
     }

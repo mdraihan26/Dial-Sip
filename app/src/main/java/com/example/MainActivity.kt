@@ -1,12 +1,19 @@
 package com.example
 
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -119,26 +126,40 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val viewModel: DialSipViewModel by viewModels()
 
+    private var runtimePromptCompletedThisSession = false
+    private var promptedBatteryThisSession = false
+    private var promptedFullScreenThisSession = false
+
+    private val runtimePermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        runtimePromptCompletedThisSession = true
+        promptSpecialPermissionsIfNeeded()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleIncomingIntent(intent)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-            val perms = mutableListOf(
-                android.Manifest.permission.RECORD_AUDIO,
-                android.Manifest.permission.READ_CONTACTS,
-                android.Manifest.permission.READ_PHONE_STATE
-            )
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
-            }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                perms.add(android.Manifest.permission.BLUETOOTH_CONNECT)
-            }
-            val missing = perms.any { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
-            if (missing) {
-                requestPermissions(perms.toTypedArray(), 102)
-            }
+
+        val perms = mutableListOf(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.READ_CONTACTS,
+            android.Manifest.permission.READ_PHONE_STATE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(android.Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        val missing = perms.any {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing) {
+            runtimePermissionsLauncher.launch(perms.toTypedArray())
+        } else {
+            runtimePromptCompletedThisSession = true
         }
 
         setContent {
@@ -164,9 +185,45 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (runtimePromptCompletedThisSession) {
+            promptSpecialPermissionsIfNeeded()
+        }
         viewModel.resumePendingInstallIfAllowed()
         viewModel.checkForAppUpdate(silent = true, minIntervalMs = 0L)
         viewModel.refreshBalanceAndCdr(silent = true)
+    }
+
+    private fun promptSpecialPermissionsIfNeeded() {
+        val powerManager = getSystemService(PowerManager::class.java)
+        val ignoringBattery = powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+        if (!ignoringBattery && !promptedBatteryThisSession) {
+            promptedBatteryThisSession = true
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            val canFullScreen = notificationManager?.canUseFullScreenIntent() == true
+            if (!canFullScreen && !promptedFullScreenThisSession) {
+                promptedFullScreenThisSession = true
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -753,28 +810,17 @@ private fun DialSipRoot(
                 Crossfade(targetState = selectedTab, label = "tab_crossfade") { tab ->
                     when (tab) {
                         AppTab.RECENTS -> RecentsScreen(
-                            accountConfig = accountConfig,
                             callHistory = callHistory,
-                            recentCdrs = recentCdrs,
-                            liveBalance = liveBalance,
                             searchQuery = searchQuery,
                             filter = historyFilter,
-                            registrationState = regState,
                             onFilterChange = viewModel::setHistoryFilter,
                             onCall = viewModel::placeCall,
                             onDeleteItem = viewModel::deleteCallLog,
                             onClearAll = viewModel::clearAllCallHistory,
                             onBlockNumber = viewModel::blockNumber,
                             onReportSpam = viewModel::reportSpam,
-                            onRegister = viewModel::reconnectNow,
-                            onPing = viewModel::pingSipServer,
-                            onSync = viewModel::syncBalanceCdrAndSip,
-                            onEditAccount = viewModel::openAddSipSheet,
-                            onDeleteAccount = viewModel::clearAccount,
-                            onOpenBillingAndCdr = { viewModel.openSubScreen(SubScreen.BillingAndCdr) },
                             playingRecordingPath = playingRecordingPath,
                             onTogglePlaybackRecording = viewModel::togglePlaybackRecording,
-                            isSyncing = isSyncing,
                             contentPadding = innerPadding
                         )
                         AppTab.DIALPAD -> DialPadTabScreen(

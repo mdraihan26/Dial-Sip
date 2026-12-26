@@ -189,28 +189,33 @@ class SipEngine(
         val cfg = currentConfig
         if (!client.isConnected || !cfg.isConfigured) return
         scope.launch {
-            val branch = SipMessage.generateBranch()
-            val cseq = cseqGen.incrementAndGet()
-            val callId = SipMessage.generateToken(8)
-            val fromUri = "sip:${cfg.username.trim()}@${cfg.domain.trim()}"
-            val req = SipMessage.formatRequest(
-                method = "OPTIONS",
-                requestUri = "sip:${cfg.domain.trim()}",
-                headers = listOf(
-                    "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
-                    "Max-Forwards" to "70",
-                    "From" to "<$fromUri>;tag=${SipMessage.generateToken(5)}",
-                    "To" to "<sip:${cfg.domain.trim()}>",
-                    "Call-ID" to "$callId@${client.localIp}",
-                    "CSeq" to "$cseq OPTIONS",
-                    "Accept" to "application/sdp",
-                    "User-Agent" to USER_AGENT
-                )
-            )
-            optionsSentAtMs = System.currentTimeMillis()
-            SipLogger.tx("SIP", "OPTIONS sip:${cfg.domain.trim()}")
-            client.send(req)
+            sendOptionsPingInternal(client, cfg)
         }
+    }
+
+    private suspend fun sendOptionsPingInternal(client: SipTransportClient, cfg: SipAccountConfig) {
+        if (!client.isConnected || !cfg.isConfigured) return
+        val branch = SipMessage.generateBranch()
+        val cseq = cseqGen.incrementAndGet()
+        val callId = SipMessage.generateToken(8)
+        val fromUri = "sip:${cfg.username.trim()}@${cfg.domain.trim()}"
+        val req = SipMessage.formatRequest(
+            method = "OPTIONS",
+            requestUri = "sip:${cfg.domain.trim()}",
+            headers = listOf(
+                "Via" to "SIP/2.0/${activeTransport.sipValue} ${client.localIp}:${client.localPort};branch=$branch;rport",
+                "Max-Forwards" to "70",
+                "From" to "<$fromUri>;tag=${SipMessage.generateToken(5)}",
+                "To" to "<sip:${cfg.domain.trim()}>",
+                "Call-ID" to "$callId@${client.localIp}",
+                "CSeq" to "$cseq OPTIONS",
+                "Accept" to "application/sdp",
+                "User-Agent" to USER_AGENT
+            )
+        )
+        optionsSentAtMs = System.currentTimeMillis()
+        SipLogger.tx("SIP", "OPTIONS sip:${cfg.domain.trim()}")
+        client.send(req)
     }
 
     fun placeCall(destinationInput: String): Result<Unit> {
@@ -1301,11 +1306,17 @@ class SipEngine(
             if (currentNetworkTier == NetworkTier.GEN_2G) minOf(it, 20) else it
         }
         keepAliveJob = scope.launch {
+            // Immediate silent OPTIONS ping so RTT stays fresh automatically without user popups
+            delay(250L)
+            transportClient?.takeIf { it.isConnected }?.let { client ->
+                sendOptionsPingInternal(client, currentConfig)
+            }
             while (!manualDisconnect && _registrationState.value.isOnline) {
                 delay(keepAliveSec * 1000L)
                 val client = transportClient ?: break
                 if (client.isConnected) {
                     client.sendKeepAlive()
+                    sendOptionsPingInternal(client, currentConfig)
                 }
             }
         }

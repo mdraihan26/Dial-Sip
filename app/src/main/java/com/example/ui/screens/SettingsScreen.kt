@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -565,15 +564,6 @@ fun SettingsScreen(
                 subtitle = "Talk time, call volume & missed-call breakdown",
                 tag = "settings_statistics",
                 onClick = { onOpenSubScreen(SubScreen.Statistics) }
-            )
-        }
-        item {
-            SettingsRow(
-                icon = Icons.Rounded.NetworkCheck,
-                title = "Network & SIP Diagnostics",
-                subtitle = "${networkTier.label} • Live redacted SIP signaling log",
-                tag = "settings_diagnostics",
-                onClick = { onOpenSubScreen(SubScreen.Diagnostics) }
             )
         }
         item {

@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,21 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CallLogEntity
-import com.example.data.PortalSyncHelper
-import com.example.sip.CdrRecord
-import com.example.sip.LiveBalanceState
-import com.example.sip.SipAccountConfig
-import com.example.sip.SipRegistrationState
 import com.example.ui.CallHistoryFilter
-import com.example.ui.components.AccountLiveBalanceCard
 import com.example.ui.components.ContactAvatar
-import com.example.ui.components.RecentCdrTableCard
 import com.example.ui.components.formatCallTime
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.CallGreen
@@ -73,41 +63,20 @@ import com.example.ui.theme.CallRed
 
 @Composable
 fun RecentsScreen(
-    accountConfig: SipAccountConfig,
     callHistory: List<CallLogEntity>,
-    recentCdrs: List<CdrRecord>,
-    liveBalance: LiveBalanceState,
     searchQuery: String,
     filter: CallHistoryFilter,
-    registrationState: SipRegistrationState,
     onFilterChange: (CallHistoryFilter) -> Unit,
     onCall: (String) -> Unit,
     onDeleteItem: (Long) -> Unit,
     onClearAll: () -> Unit,
     onBlockNumber: (String, String) -> Unit,
     onReportSpam: (String, String) -> Unit,
-    onRegister: () -> Unit,
-    onPing: () -> Unit,
-    onSync: () -> Unit,
-    onEditAccount: () -> Unit,
-    onDeleteAccount: () -> Unit,
-    onOpenBillingAndCdr: () -> Unit,
     playingRecordingPath: String? = null,
     onTogglePlaybackRecording: (String) -> Unit = {},
-    isSyncing: Boolean = false,
     contentPadding: PaddingValues
 ) {
-    val context = LocalContext.current
     var confirmClear by remember { mutableStateOf(false) }
-    val portalHost = PortalSyncHelper.portalHostFromConfig(accountConfig)
-
-    val openRecharge: () -> Unit = {
-        val url = accountConfig.rechargeUrl.trim().let {
-            if (it.isEmpty() || PortalSyncHelper.isIpBasedPortalUrl(it)) PortalSyncHelper.defaultRechargeUrl(accountConfig)
-            else it
-        }
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-    }
 
     val filtered = remember(callHistory, searchQuery, filter) {
         callHistory.filter { log ->
@@ -128,17 +97,6 @@ fun RecentsScreen(
         }
     }
 
-    val filteredCdrs = remember(recentCdrs, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) recentCdrs
-        else recentCdrs.filter {
-            it.source.lowercase().contains(q) ||
-                it.destination.lowercase().contains(q) ||
-                it.callId.lowercase().contains(q) ||
-                it.disposition.lowercase().contains(q)
-        }
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -149,34 +107,6 @@ fun RecentsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Live Balance summary card
-        item {
-            AccountLiveBalanceCard(
-                accountConfig = accountConfig,
-                registrationState = registrationState,
-                balance = liveBalance,
-                cdrCount = recentCdrs.size,
-                onRegister = onRegister,
-                onPing = onPing,
-                onTopUp = openRecharge,
-                onEdit = onEditAccount,
-                onDelete = onDeleteAccount,
-                onSync = onSync,
-                isSyncing = isSyncing
-            )
-        }
-
-        // Recent CDR table card (Recharge Balance lives exclusively in Settings)
-        item {
-            RecentCdrTableCard(
-                domain = portalHost,
-                currencySymbol = accountConfig.balanceCurrency.ifBlank { "৳" },
-                cdrs = filteredCdrs,
-                onCall = onCall,
-                onSync = onSync,
-                isSyncing = isSyncing
-            )
-        }
 
         // Recents / Call History Filter Row
         item {
