@@ -6,6 +6,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.Ringtone
@@ -13,6 +14,8 @@ import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -57,10 +60,46 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     private var isRingingActive = false
     private var flipToSilenceArmed = false
     private var seenNonFaceDownReading = false
+    private var inCallActive = false
+    private var deviceCallbackRegistered = false
+    private var onRouteAutoChanged: ((AudioRoute) -> Unit)? = null
     private var currentRoute = AudioRoute.EARPIECE
 
     private val _availableRoutes = MutableStateFlow(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER))
     val availableRoutes: StateFlow<List<AudioRoute>> = _availableRoutes.asStateFlow()
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            refreshAvailableRoutes()
+            if (!inCallActive) return
+            val hasAddedBt = addedDevices.any { isBluetoothCallDevice(it.type) }
+            val hasAddedWired = addedDevices.any { isWiredHeadsetDevice(it.type) }
+            when {
+                hasAddedBt -> {
+                    setAudioRoute(AudioRoute.BLUETOOTH)
+                    onRouteAutoChanged?.invoke(AudioRoute.BLUETOOTH)
+                }
+                hasAddedWired && !hasConnectedBluetoothHeadset() -> {
+                    setAudioRoute(AudioRoute.WIRED_HEADSET)
+                    onRouteAutoChanged?.invoke(AudioRoute.WIRED_HEADSET)
+                }
+            }
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            refreshAvailableRoutes()
+            if (!inCallActive) return
+            val removedBt = removedDevices.any { isBluetoothCallDevice(it.type) }
+            val removedWired = removedDevices.any { isWiredHeadsetDevice(it.type) }
+            if ((removedBt && currentRoute == AudioRoute.BLUETOOTH) ||
+                (removedWired && currentRoute == AudioRoute.WIRED_HEADSET)
+            ) {
+                val fallback = defaultNonSpeakerRoute()
+                setAudioRoute(fallback)
+                onRouteAutoChanged?.invoke(fallback)
+            }
+        }
+    }
 
     private val _isNearEar = MutableStateFlow(false)
     val isNearEar: StateFlow<Boolean> = _isNearEar.asStateFlow()
@@ -350,19 +389,52 @@ class CallAudioController(private val context: Context) : SensorEventListener {
         }
     }
 
-    fun refreshAvailableRoutes() {
-        val routes = mutableListOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
-        val hasBt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            audioManager.availableCommunicationDevices.any {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+    private fun isBluetoothCallDevice(type: Int): Boolean {
+        return type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+            type == AudioDeviceInfo.TYPE_HEARING_AID
+    }
+
+    private fun isWiredHeadsetDevice(type: Int): Boolean {
+        return type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET
+    }
+
+    fun hasConnectedBluetoothHeadset(): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.availableCommunicationDevices.any { isBluetoothCallDevice(it.type) }
+            } else {
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                    isBluetoothCallDevice(it.type) || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                }
             }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.isBluetoothScoAvailableOffCall || audioManager.isBluetoothA2dpOn
+        }.getOrDefault(false)
+    }
+
+    fun hasConnectedWiredHeadset(): Boolean {
+        return runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { isWiredHeadsetDevice(it.type) }
+        }.getOrDefault(false)
+    }
+
+    fun defaultNonSpeakerRoute(): AudioRoute {
+        return when {
+            hasConnectedBluetoothHeadset() -> AudioRoute.BLUETOOTH
+            hasConnectedWiredHeadset() -> AudioRoute.WIRED_HEADSET
+            else -> AudioRoute.EARPIECE
         }
-        if (hasBt) routes.add(AudioRoute.BLUETOOTH)
+    }
+
+    fun refreshAvailableRoutes() {
+        val routes = mutableListOf(
+            if (hasConnectedWiredHeadset()) AudioRoute.WIRED_HEADSET else AudioRoute.EARPIECE,
+            AudioRoute.SPEAKER
+        )
+        if (hasConnectedBluetoothHeadset()) {
+            routes.add(AudioRoute.BLUETOOTH)
+        }
         _availableRoutes.value = routes
     }
 
@@ -373,7 +445,16 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     ) {
         stopCarrierAnnouncement()
         stopRinging()
+        val wasAlreadyInCall = inCallActive
+        inCallActive = true
+        onRouteAutoChanged = onAutoRouteChanged
         isAutoSpeakerEnabled = autoSpeaker
+        if (!deviceCallbackRegistered) {
+            runCatching {
+                audioManager.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
+                deviceCallbackRegistered = true
+            }
+        }
         refreshAvailableRoutes()
         runCatching {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -394,6 +475,9 @@ class CallAudioController(private val context: Context) : SensorEventListener {
                 sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
             }
         }
+        if (!wasAlreadyInCall) {
+            currentRoute = defaultNonSpeakerRoute()
+        }
         setAudioRoute(currentRoute)
         onAutoRouteChanged(currentRoute)
     }
@@ -405,14 +489,13 @@ class CallAudioController(private val context: Context) : SensorEventListener {
                 val devices = audioManager.availableCommunicationDevices
                 val target = when (route) {
                     AudioRoute.SPEAKER -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                    AudioRoute.BLUETOOTH -> devices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                    }
+                    AudioRoute.BLUETOOTH -> devices.firstOrNull { isBluetoothCallDevice(it.type) }
+                    AudioRoute.WIRED_HEADSET -> devices.firstOrNull { isWiredHeadsetDevice(it.type) }
                     AudioRoute.EARPIECE -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                 }
                 if (target != null) {
                     audioManager.setCommunicationDevice(target)
-                } else if (route == AudioRoute.EARPIECE) {
+                } else if (route == AudioRoute.EARPIECE || route == AudioRoute.WIRED_HEADSET) {
                     audioManager.clearCommunicationDevice()
                 }
             } else {
@@ -428,7 +511,7 @@ class CallAudioController(private val context: Context) : SensorEventListener {
                         audioManager.startBluetoothSco()
                         audioManager.isBluetoothScoOn = true
                     }
-                    AudioRoute.EARPIECE -> {
+                    AudioRoute.WIRED_HEADSET, AudioRoute.EARPIECE -> {
                         audioManager.stopBluetoothSco()
                         audioManager.isBluetoothScoOn = false
                         audioManager.isSpeakerphoneOn = false
@@ -439,6 +522,12 @@ class CallAudioController(private val context: Context) : SensorEventListener {
     }
 
     fun exitInCallMode() {
+        inCallActive = false
+        onRouteAutoChanged = null
+        if (deviceCallbackRegistered) {
+            runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
+            deviceCallbackRegistered = false
+        }
         isAutoSpeakerEnabled = false
         stopRinging()
         runCatching { sensorManager.unregisterListener(this) }
@@ -481,13 +570,20 @@ class CallAudioController(private val context: Context) : SensorEventListener {
                         return
                     }
                 }
-                if (isAutoSpeakerEnabled && currentRoute != AudioRoute.BLUETOOTH) {
+                if (isAutoSpeakerEnabled &&
+                    currentRoute != AudioRoute.BLUETOOTH &&
+                    currentRoute != AudioRoute.WIRED_HEADSET &&
+                    !hasConnectedBluetoothHeadset() &&
+                    !hasConnectedWiredHeadset()
+                ) {
                     val z = kotlin.math.abs(rawZ)
                     val flat = z > 8.7f
                     if (flat && currentRoute == AudioRoute.EARPIECE && !_isNearEar.value) {
                         setAudioRoute(AudioRoute.SPEAKER)
+                        onRouteAutoChanged?.invoke(AudioRoute.SPEAKER)
                     } else if (!flat && _isNearEar.value && currentRoute == AudioRoute.SPEAKER) {
                         setAudioRoute(AudioRoute.EARPIECE)
+                        onRouteAutoChanged?.invoke(AudioRoute.EARPIECE)
                     }
                 }
             }

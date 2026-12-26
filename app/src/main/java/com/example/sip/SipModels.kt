@@ -174,6 +174,7 @@ enum class SipCallState {
 
 enum class AudioRoute(val label: String) {
     EARPIECE("Earpiece"),
+    WIRED_HEADSET("Headset"),
     SPEAKER("Speaker"),
     BLUETOOTH("Bluetooth")
 }

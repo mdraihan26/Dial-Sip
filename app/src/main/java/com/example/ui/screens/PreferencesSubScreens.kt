@@ -298,8 +298,8 @@ fun AppearanceAndSoundScreen(
             }
             item {
                 ToggleCard(
-                    title = "Carrier voice announcements",
-                    subtitle = "Speak Bangla & English operator status messages when a number is on another call, busy, or switched off.",
+                    title = "Carrier voice & status alerts",
+                    subtitle = "Signals callers with Busy (486 on decline), Waiting (182 on active call), and Switched off (480 when offline), and plays Bangla/English carrier notices.",
                     checked = preferences.carrierVoiceAlertsEnabled,
                     onCheckedChange = onSetCarrierVoiceAlerts
                 )

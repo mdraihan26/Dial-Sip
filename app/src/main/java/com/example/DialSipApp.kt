@@ -135,106 +135,112 @@ class DialSipApp : Application() {
     private fun observeCallEvents() {
         appScope.launch {
             sipEngine.events.collect { event ->
-                when (event) {
-                    is CallEvent.IncomingCall -> {
-                        val current = sipEngine.activeCall.value
-                        if (current == null ||
-                            !current.callId.trim().equals(event.session.callId.trim(), ignoreCase = true) ||
-                            !current.isLive
-                        ) {
-                            return@collect
-                        }
-                        val normNum = DialSipRepository.normalizeNumber(event.session.remoteNumber)
-                        val customContactRing = cachedPrefs.contactRingtones[normNum]?.first
-                        audioController.startRinging(
-                            customUri = customContactRing ?: cachedPrefs.customRingtoneUri,
-                            vibrate = cachedPrefs.vibrateOnRing,
-                            flipToSilenceEnabled = cachedPrefs.flipToSilenceEnabled,
-                            callerAnnouncementName = event.session.remoteDisplayName,
-                            announceMode = cachedPrefs.callerIdAnnouncement
-                        )
-                        val lockedOrScreenOff = CallNotificationHelper.isDeviceLockedOrScreenOff(this@DialSipApp)
-                        CallNotificationHelper.showIncomingCallNotification(
-                            context = this@DialSipApp,
-                            session = event.session,
-                            allowFullScreenIntent = lockedOrScreenOff
-                        )
-                        if (lockedOrScreenOff && sipEngine.activeCall.value?.isLive == true) {
-                            launchCallActivity()
-                        }
-                    }
-                    is CallEvent.CallWaiting -> {
-                        SipLogger.info("CALL", "Call waiting from ${event.session.remoteNumber}")
-                    }
-                    is CallEvent.CallStateChanged -> {
-                        when (event.session.state) {
-                            SipCallState.DIALING, SipCallState.OUTGOING_RINGING -> {
-                                audioController.enterInCallMode(
-                                    proximityEnabled = cachedPrefs.proximityScreenOff,
-                                    autoSpeaker = cachedPrefs.autoSpeakerWhenHorizontal
-                                )
-                                CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
+                runCatching {
+                    when (event) {
+                        is CallEvent.IncomingCall -> {
+                            val current = sipEngine.activeCall.value
+                            if (current == null ||
+                                !current.callId.trim().equals(event.session.callId.trim(), ignoreCase = true) ||
+                                !current.isLive
+                            ) {
+                                return@runCatching
                             }
-                            SipCallState.CONNECTING, SipCallState.ACTIVE -> {
-                                audioController.enterInCallMode(
-                                    proximityEnabled = cachedPrefs.proximityScreenOff,
-                                    autoSpeaker = cachedPrefs.autoSpeakerWhenHorizontal
-                                )
-                                CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
-                                if (event.session.state == SipCallState.ACTIVE &&
-                                    cachedPrefs.autoRecordCalls &&
-                                    cachedPrefs.recordConsentAccepted &&
-                                    !event.session.isRecording
-                                ) {
-                                    toggleCallRecording()
-                                }
-                            }
-                            SipCallState.ON_HOLD -> {
-                                CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
-                            }
-                            SipCallState.ENDED, SipCallState.IDLE -> {
-                                audioController.exitInCallMode()
-                                CallNotificationHelper.cancelCallNotification(this@DialSipApp)
-                            }
-                            else -> Unit
-                        }
-                    }
-                    is CallEvent.CallEnded -> {
-                        CallNotificationHelper.cancelCallNotification(this@DialSipApp)
-                        audioController.exitInCallMode()
-                        if (cachedPrefs.carrierVoiceAlertsEnabled && event.carrierAnnouncement != null) {
-                            audioController.speakCarrierAnnouncement(event.carrierAnnouncement)
-                        }
-                        repository.logCall(
-                            CallLogEntity(
-                                callId = event.session.callId,
-                                number = event.session.remoteNumber,
-                                displayName = event.session.remoteDisplayName,
-                                direction = event.outcome,
-                                timestampMs = event.session.startedAtMs,
-                                durationSec = event.durationSec,
-                                codec = event.session.activeCodec,
-                                isSpam = event.session.isSpamFlagged,
-                                endReason = event.reason,
-                                recordingPath = event.session.recordingPath
+                            val normNum = DialSipRepository.normalizeNumber(event.session.remoteNumber)
+                            val customContactRing = cachedPrefs.contactRingtones[normNum]?.first
+                            audioController.startRinging(
+                                customUri = customContactRing ?: cachedPrefs.customRingtoneUri,
+                                vibrate = cachedPrefs.vibrateOnRing,
+                                flipToSilenceEnabled = cachedPrefs.flipToSilenceEnabled,
+                                callerAnnouncementName = event.session.remoteDisplayName,
+                                announceMode = cachedPrefs.callerIdAnnouncement
                             )
-                        )
-                        if (event.outcome == "MISSED") {
-                            CallNotificationHelper.showMissedCallNotification(
+                            val lockedOrScreenOff = CallNotificationHelper.isDeviceLockedOrScreenOff(this@DialSipApp)
+                            CallNotificationHelper.showIncomingCallNotification(
                                 context = this@DialSipApp,
-                                name = event.session.remoteDisplayName,
-                                number = event.session.remoteNumber
+                                session = event.session,
+                                allowFullScreenIntent = lockedOrScreenOff
                             )
+                            if (lockedOrScreenOff && sipEngine.activeCall.value?.isLive == true) {
+                                launchCallActivity()
+                            }
+                        }
+                        is CallEvent.CallWaiting -> {
+                            SipLogger.info("CALL", "Call waiting from ${event.session.remoteNumber}")
+                        }
+                        is CallEvent.CallStateChanged -> {
+                            when (event.session.state) {
+                                SipCallState.DIALING, SipCallState.OUTGOING_RINGING -> {
+                                    audioController.enterInCallMode(
+                                        proximityEnabled = cachedPrefs.proximityScreenOff,
+                                        autoSpeaker = cachedPrefs.autoSpeakerWhenHorizontal,
+                                        onAutoRouteChanged = { route -> sipEngine.setAudioRoute(route) }
+                                    )
+                                    CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
+                                }
+                                SipCallState.CONNECTING, SipCallState.ACTIVE -> {
+                                    audioController.enterInCallMode(
+                                        proximityEnabled = cachedPrefs.proximityScreenOff,
+                                        autoSpeaker = cachedPrefs.autoSpeakerWhenHorizontal,
+                                        onAutoRouteChanged = { route -> sipEngine.setAudioRoute(route) }
+                                    )
+                                    CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
+                                    if (event.session.state == SipCallState.ACTIVE &&
+                                        cachedPrefs.autoRecordCalls &&
+                                        cachedPrefs.recordConsentAccepted &&
+                                        !event.session.isRecording
+                                    ) {
+                                        toggleCallRecording()
+                                    }
+                                }
+                                SipCallState.ON_HOLD -> {
+                                    CallNotificationHelper.showOngoingCallNotification(this@DialSipApp, event.session)
+                                }
+                                SipCallState.ENDED, SipCallState.IDLE -> {
+                                    audioController.exitInCallMode()
+                                    CallNotificationHelper.cancelCallNotification(this@DialSipApp)
+                                }
+                                else -> Unit
+                            }
+                        }
+                        is CallEvent.CallEnded -> {
+                            CallNotificationHelper.cancelCallNotification(this@DialSipApp)
+                            audioController.exitInCallMode()
+                            if (cachedPrefs.carrierVoiceAlertsEnabled && event.carrierAnnouncement != null) {
+                                audioController.speakCarrierAnnouncement(event.carrierAnnouncement)
+                            }
+                            repository.logCall(
+                                CallLogEntity(
+                                    callId = event.session.callId,
+                                    number = event.session.remoteNumber,
+                                    displayName = event.session.remoteDisplayName,
+                                    direction = event.outcome,
+                                    timestampMs = event.session.startedAtMs,
+                                    durationSec = event.durationSec,
+                                    codec = event.session.activeCodec,
+                                    isSpam = event.session.isSpamFlagged,
+                                    endReason = event.reason,
+                                    recordingPath = event.session.recordingPath
+                                )
+                            )
+                            if (event.outcome == "MISSED") {
+                                CallNotificationHelper.showMissedCallNotification(
+                                    context = this@DialSipApp,
+                                    name = event.session.remoteDisplayName,
+                                    number = event.session.remoteNumber
+                                )
+                            }
+                        }
+                        is CallEvent.CarrierNotice -> {
+                            if (cachedPrefs.carrierVoiceAlertsEnabled) {
+                                audioController.speakCarrierAnnouncement(event.announcement)
+                            }
+                        }
+                        is CallEvent.ToastMessage -> {
+                            SipLogger.info("EVENT", event.message)
                         }
                     }
-                    is CallEvent.CarrierNotice -> {
-                        if (cachedPrefs.carrierVoiceAlertsEnabled) {
-                            audioController.speakCarrierAnnouncement(event.announcement)
-                        }
-                    }
-                    is CallEvent.ToastMessage -> {
-                        SipLogger.info("EVENT", event.message)
-                    }
+                }.onFailure { err ->
+                    SipLogger.error("APP", "Call event handler failed: ${err.message}")
                 }
             }
         }

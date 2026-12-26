@@ -21,7 +21,7 @@ import com.example.sip.SipRegistrationState
 
 object CallNotificationHelper {
     const val CHANNEL_SIP_STATUS = "dial_sip_status"
-    const val CHANNEL_INCOMING_CALL = "dial_sip_incoming_call"
+    const val CHANNEL_INCOMING_CALL = "dial_sip_incoming_call_v2"
     const val CHANNEL_ONGOING_CALL = "dial_sip_ongoing_call"
     const val CHANNEL_MISSED_CALL = "dial_sip_missed_call"
     const val CHANNEL_APP_UPDATES = "dial_sip_app_updates"
@@ -51,8 +51,10 @@ object CallNotificationHelper {
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = context.getString(R.string.channel_incoming_call_desc)
-            setSound(null, null) // Managed by CallAudioController so custom ringtone & instant CANCEL stop work cleanly
-            enableVibration(false)
+            setSound(null, null) // Ringtone audio managed by CallAudioController
+            enableLights(true)
+            enableVibration(true) // Keeps heads-up floating banners enabled on HyperOS / Android 14+
+            vibrationPattern = longArrayOf(0L)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         val ongoing = NotificationChannel(
@@ -98,7 +100,7 @@ object CallNotificationHelper {
             RegistrationPhase.UNCONFIGURED -> "Dial Sip • Setup required"
         }
         return NotificationCompat.Builder(context, CHANNEL_SIP_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(title)
             .setContentText(regState.statusMessage)
             .setContentIntent(openApp)
@@ -138,42 +140,54 @@ object CallNotificationHelper {
         val answerPending = actionPendingIntent(context, CallActionReceiver.ACTION_ANSWER, 21)
         val declinePending = actionPendingIntent(context, CallActionReceiver.ACTION_DECLINE, 22)
 
-        val title = if (session.isSpamFlagged) "Suspected spam • ${session.remoteDisplayName}" else session.remoteDisplayName
-        val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val caller = Person.Builder().setName(title).setImportant(true).build()
-            Notification.Builder(context, CHANNEL_INCOMING_CALL)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(title)
-                .setContentText("Incoming SIP call • ${session.remoteNumber}")
-                .apply {
-                    if (allowFullScreenIntent) {
-                        setFullScreenIntent(fullScreenPending, true)
-                    }
+        val rawName = session.remoteDisplayName.ifBlank { session.remoteNumber }.ifBlank { "Incoming SIP Call" }
+        val title = if (session.isSpamFlagged) "Suspected spam • $rawName" else rawName
+        val subtitle = "Incoming SIP call • ${session.remoteNumber.ifBlank { rawName }}"
+
+        // Build NotificationCompat heads-up fallback (reliable on unlocked screens & all OEMs without CallStyle exceptions)
+        val compatHeadsUp = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALL)
+            .setSmallIcon(R.drawable.ic_stat_call)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .apply {
+                if (allowFullScreenIntent) {
+                    setFullScreenIntent(fullScreenPending, true)
                 }
-                .setContentIntent(fullScreenPending)
-                .setOngoing(true)
-                .setCategory(Notification.CATEGORY_CALL)
-                .setStyle(Notification.CallStyle.forIncomingCall(caller, declinePending, answerPending))
-                .build()
+            }
+            .setContentIntent(fullScreenPending)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setDefaults(NotificationCompat.DEFAULT_LIGHTS or NotificationCompat.DEFAULT_VIBRATE)
+            .addAction(R.drawable.ic_stat_call, context.getString(R.string.action_decline), declinePending)
+            .addAction(R.drawable.ic_stat_call, context.getString(R.string.action_answer), answerPending)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && allowFullScreenIntent) {
+            val postedCallStyle = runCatching {
+                val caller = Person.Builder().setName(title).setImportant(true).build()
+                val notification = Notification.Builder(context, CHANNEL_INCOMING_CALL)
+                    .setSmallIcon(R.drawable.ic_stat_call)
+                    .setContentTitle(title)
+                    .setContentText(subtitle)
+                    .setFullScreenIntent(fullScreenPending, true)
+                    .setContentIntent(fullScreenPending)
+                    .setOngoing(true)
+                    .setCategory(Notification.CATEGORY_CALL)
+                    .addPerson(caller)
+                    .setStyle(Notification.CallStyle.forIncomingCall(caller, declinePending, answerPending))
+                    .build()
+                nm.notify(NOTIF_ID_CALL, notification)
+            }.isSuccess
+            if (!postedCallStyle) {
+                runCatching { nm.notify(NOTIF_ID_CALL, compatHeadsUp) }
+            }
         } else {
-            NotificationCompat.Builder(context, CHANNEL_INCOMING_CALL)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(title)
-                .setContentText("Incoming SIP call • ${session.remoteNumber}")
-                .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setCategory(NotificationCompat.CATEGORY_CALL)
-                .apply {
-                    if (allowFullScreenIntent) {
-                        setFullScreenIntent(fullScreenPending, true)
-                    }
-                }
-                .setContentIntent(fullScreenPending)
-                .setOngoing(true)
-                .addAction(0, context.getString(R.string.action_decline), declinePending)
-                .addAction(0, context.getString(R.string.action_answer), answerPending)
-                .build()
+            // Unlocked state: always post safe non-full-screen heads-up popup banner
+            runCatching { nm.notify(NOTIF_ID_CALL, compatHeadsUp) }
         }
-        nm.notify(NOTIF_ID_CALL, notification)
     }
 
     /**
@@ -193,7 +207,7 @@ object CallNotificationHelper {
         )
         val title = if (session.isSpamFlagged) "Suspected spam • ${session.remoteDisplayName}" else session.remoteDisplayName
         val quiet = NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(title)
             .setContentText("Incoming SIP call • ${session.remoteNumber}")
             .setContentIntent(contentPending)
@@ -202,7 +216,7 @@ object CallNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .build()
-        nm.notify(NOTIF_ID_CALL, quiet)
+        runCatching { nm.notify(NOTIF_ID_CALL, quiet) }
     }
 
     fun showOngoingCallNotification(context: Context, session: SipCallSession) {
@@ -227,7 +241,7 @@ object CallNotificationHelper {
         }
 
         val notif = NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(session.remoteDisplayName)
             .setContentText(statusText)
             .setContentIntent(contentPending)
@@ -240,7 +254,7 @@ object CallNotificationHelper {
             .addAction(0, "Speaker", speakerPending)
             .addAction(0, context.getString(R.string.action_hangup), hangupPending)
             .build()
-        nm.notify(NOTIF_ID_CALL, notif)
+        runCatching { nm.notify(NOTIF_ID_CALL, notif) }
     }
 
     fun cancelCallNotification(context: Context) {
@@ -269,14 +283,14 @@ object CallNotificationHelper {
         )
 
         val notif = NotificationCompat.Builder(context, CHANNEL_MISSED_CALL)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle("Missed call")
             .setContentText("$name ($number)")
             .setContentIntent(openRecents)
             .setAutoCancel(true)
             .addAction(0, context.getString(R.string.action_callback), callbackPending)
             .build()
-        nm.notify(missedCallCounter++, notif)
+        runCatching { nm.notify(missedCallCounter++, notif) }
     }
 
     fun showUpdateAvailableNotification(
@@ -305,7 +319,7 @@ object CallNotificationHelper {
         )
 
         val notif = NotificationCompat.Builder(context, CHANNEL_APP_UPDATES)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle("Update required: Dial Sip v$latestVersion")
             .setContentText("Tap to update to the latest release to continue using Dial Sip.")
             .setStyle(

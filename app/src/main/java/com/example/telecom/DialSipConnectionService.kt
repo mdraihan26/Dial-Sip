@@ -114,6 +114,7 @@ private class DialSipConnection(private val appContext: Context) : Connection() 
         val route = when (state?.route) {
             android.telecom.CallAudioState.ROUTE_SPEAKER -> AudioRoute.SPEAKER
             android.telecom.CallAudioState.ROUTE_BLUETOOTH -> AudioRoute.BLUETOOTH
+            android.telecom.CallAudioState.ROUTE_WIRED_HEADSET -> AudioRoute.WIRED_HEADSET
             else -> AudioRoute.EARPIECE
         }
         app?.setAudioRoute(route)

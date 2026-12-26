@@ -36,8 +36,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.FiberManualRecord
-import androidx.compose.material.icons.rounded.Forward
-import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -50,8 +49,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -117,7 +114,7 @@ fun CallScreen(
     onToggleHold: () -> Unit,
     onSelectAudioRoute: (AudioRoute) -> Unit,
     onSendDtmf: (Char) -> Unit,
-    onTransfer: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onTransfer: (String) -> Unit = {},
     onToggleRecording: (acceptedConsent: Boolean) -> Unit,
     onAnswerWaiting: () -> Unit,
     onDeclineWaiting: () -> Unit
@@ -125,10 +122,7 @@ fun CallScreen(
     var elapsedSec by remember(call.callId, call.connectedAtMs) { mutableIntStateOf(0) }
     var showDtmfPad by remember { mutableStateOf(false) }
     var showRouteSheet by remember { mutableStateOf(false) }
-    var showTransferDialog by remember { mutableStateOf(false) }
-    var showConferenceInfo by remember { mutableStateOf(false) }
     var showRecordConsent by remember { mutableStateOf(false) }
-    var transferTarget by remember { mutableStateOf("") }
     var dtmfBuffer by remember { mutableStateOf("") }
 
     LaunchedEffect(call.connectedAtMs, call.state) {
@@ -475,19 +469,32 @@ fun CallScreen(
                                 onClick = { showDtmfPad = !showDtmfPad },
                                 tag = "call_keypad_button"
                             )
+                            val hasBluetooth = availableRoutes.contains(AudioRoute.BLUETOOTH)
+                            val defaultRoute = when {
+                                hasBluetooth -> AudioRoute.BLUETOOTH
+                                availableRoutes.contains(AudioRoute.WIRED_HEADSET) -> AudioRoute.WIRED_HEADSET
+                                else -> AudioRoute.EARPIECE
+                            }
                             CallControlButton(
                                 icon = when (call.audioRoute) {
-                                    AudioRoute.SPEAKER -> Icons.Rounded.VolumeUp
                                     AudioRoute.BLUETOOTH -> Icons.Rounded.BluetoothAudio
-                                    AudioRoute.EARPIECE -> Icons.Rounded.Hearing
+                                    AudioRoute.WIRED_HEADSET -> Icons.Rounded.Headset
+                                    else -> Icons.Rounded.VolumeUp
                                 },
-                                label = call.audioRoute.label,
+                                label = when (call.audioRoute) {
+                                    AudioRoute.BLUETOOTH -> "Bluetooth"
+                                    AudioRoute.WIRED_HEADSET -> "Headset"
+                                    else -> "Speaker"
+                                },
                                 active = call.audioRoute != AudioRoute.EARPIECE,
                                 onClick = {
-                                    if (availableRoutes.size > 2) showRouteSheet = true
-                                    else onSelectAudioRoute(
-                                        if (call.audioRoute == AudioRoute.SPEAKER) AudioRoute.EARPIECE else AudioRoute.SPEAKER
-                                    )
+                                    if (hasBluetooth) {
+                                        showRouteSheet = true
+                                    } else {
+                                        onSelectAudioRoute(
+                                            if (call.audioRoute == AudioRoute.SPEAKER) defaultRoute else AudioRoute.SPEAKER
+                                        )
+                                    }
                                 },
                                 tag = "call_audio_button"
                             )
@@ -503,13 +510,6 @@ fun CallScreen(
                                 active = call.isOnHold,
                                 onClick = onToggleHold,
                                 tag = "call_hold_button"
-                            )
-                            CallControlButton(
-                                icon = Icons.Rounded.Forward,
-                                label = "Transfer",
-                                active = call.state == SipCallState.TRANSFERRING,
-                                onClick = { showTransferDialog = true },
-                                tag = "call_transfer_button"
                             )
                             CallControlButton(
                                 icon = Icons.Rounded.FiberManualRecord,
@@ -529,14 +529,7 @@ fun CallScreen(
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
-                TextButton(onClick = { showConferenceInfo = true }) {
-                    Icon(Icons.Rounded.GroupAdd, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("3-Way Conference", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelLarge)
-                }
-
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(22.dp))
                 Surface(
                     onClick = onHangupOrReject,
                     shape = CircleShape,
@@ -558,7 +551,7 @@ fun CallScreen(
             }
         }
 
-        // Proximity screen-off safety overlay while near ear
+        // Proximity screen-off safety overlay while near ear or wired headset off
         if (isNearEar && call.audioRoute == AudioRoute.EARPIECE && call.isLive && !call.isRinging) {
             Box(
                 modifier = Modifier
@@ -590,6 +583,7 @@ fun CallScreen(
                                 when (route) {
                                     AudioRoute.SPEAKER -> Icons.Rounded.VolumeUp
                                     AudioRoute.BLUETOOTH -> Icons.Rounded.BluetoothAudio
+                                    AudioRoute.WIRED_HEADSET -> Icons.Rounded.Headset
                                     AudioRoute.EARPIECE -> Icons.Rounded.Hearing
                                 },
                                 contentDescription = null
@@ -602,56 +596,6 @@ fun CallScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showRouteSheet = false }) { Text("Close") }
-            }
-        )
-    }
-
-    if (showTransferDialog) {
-        AlertDialog(
-            onDismissRequest = { showTransferDialog = false },
-            title = { Text("Transfer Call (SIP REFER)") },
-            text = {
-                Column {
-                    Text(
-                        "Uses SIP REFER. Requires support from the amarip.net SIP server.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = transferTarget,
-                        onValueChange = { transferTarget = it },
-                        label = { Text("Extension or SIP URI") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onTransfer(transferTarget)
-                    transferTarget = ""
-                    showTransferDialog = false
-                }) { Text("Transfer") }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { showTransferDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showConferenceInfo) {
-        AlertDialog(
-            onDismissRequest = { showConferenceInfo = false },
-            title = { Text("3-Way Conference") },
-            text = {
-                Text(
-                    "Dial Sip supports call waiting and holding a second line via SIP re-INVITE. Full 3-way conference bridging requires conference server support (e.g., Asterisk/FreeSWITCH ConfBridge) on amarip.net.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showConferenceInfo = false }) { Text("OK") }
             }
         )
     }

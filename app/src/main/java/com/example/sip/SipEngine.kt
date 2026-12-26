@@ -1056,6 +1056,12 @@ class SipEngine(
         recentlyRejectedCallResponses.entries.removeIf { now - it.value.first > 45_000L }
         recentlyCancelledCallIds.entries.removeIf { now - it.value.first > 45_000L }
 
+        // If account is switched off / manually disconnected, immediately reply 480 Temporarily Unavailable
+        if (manualDisconnect || !currentConfig.isConfigured) {
+            sendResponseForRequest(msg, 480, "Temporarily Unavailable", SWITCHED_OFF_REASON_HEADERS)
+            return
+        }
+
         // If we already received CANCEL or finished this Call-ID, immediately reply 487 and never re-ring on UDP retransmits
         if (recentlyCancelledCallIds.containsKey(callIdKey)) {
             val prevSession = recentlyCancelledCallIds[callIdKey]?.second
@@ -1181,17 +1187,25 @@ class SipEngine(
             inviteContactUri = SipMessage.extractUri(msg.contact)
         )
 
-        // Reply 180 Ringing immediately with Contact header so proxies route CANCEL reliably
-        sendSimpleResponse(session, 180, "Ringing")
-
         if (active?.isLive == true) {
             if (_waitingCall.value == null) {
+                // Signal 182 Queued (Call Waiting / On another call) so caller & server know subscriber is in a call
+                sendSimpleResponse(
+                    call = session,
+                    code = 182,
+                    reason = "Queued",
+                    extraHeaders = ON_ANOTHER_CALL_REASON_HEADERS + listOf(
+                        "Alert-Info" to "<urn:alert:service:call-waiting>"
+                    )
+                )
                 _waitingCall.value = session
                 _events.emit(CallEvent.CallWaiting(session))
             } else {
                 sendBusyHere(session, onAnotherCall = true)
             }
         } else {
+            // Reply 180 Ringing immediately with Contact header so proxies route CANCEL reliably
+            sendSimpleResponse(session, 180, "Ringing")
             _activeCall.value = session
             startIncomingRingTimeoutWatchdog(callIdKey)
             _events.emit(CallEvent.IncomingCall(session))
@@ -1565,9 +1579,15 @@ class SipEngine(
         )
         val ON_ANOTHER_CALL_REASON_HEADERS: List<Pair<String, String>> = listOf(
             "Reason" to "Q.850;cause=17;text=\"User busy\"",
-            "Reason" to "SIP;cause=486;text=\"Currently on another call\"",
+            "Reason" to "SIP;cause=182;text=\"Currently on another call\"",
             "X-Call-Status" to "on-another-call",
             "X-Asterisk-HangupCauseCode" to "17"
+        )
+        val SWITCHED_OFF_REASON_HEADERS: List<Pair<String, String>> = listOf(
+            "Reason" to "Q.850;cause=20;text=\"Subscriber absent\"",
+            "Reason" to "SIP;cause=480;text=\"Temporarily Unavailable\"",
+            "X-Call-Status" to "switched-off",
+            "X-Asterisk-HangupCauseCode" to "20"
         )
 
         fun buildSessionResponse(

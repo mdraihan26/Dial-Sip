@@ -22,7 +22,8 @@ class CallActionReceiver : BroadcastReceiver() {
             ACTION_TOGGLE_MUTE -> app.sipEngine.toggleMute()
             ACTION_TOGGLE_SPEAKER -> {
                 val current = app.sipEngine.activeCall.value?.audioRoute ?: AudioRoute.EARPIECE
-                app.setAudioRoute(if (current == AudioRoute.SPEAKER) AudioRoute.EARPIECE else AudioRoute.SPEAKER)
+                val next = if (current == AudioRoute.SPEAKER) app.audioController.defaultNonSpeakerRoute() else AudioRoute.SPEAKER
+                app.setAudioRoute(next)
             }
             ACTION_CALLBACK -> {
                 val number = intent.getStringExtra("number") ?: return

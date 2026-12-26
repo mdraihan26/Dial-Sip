@@ -232,4 +232,42 @@ class SipCoreTest {
         assertTrue(raw.contains("Contact: <sip:09649281739@103.170.231.50:5060;transport=udp>"))
         assertTrue(raw.contains("Allow: INVITE, ACK, CANCEL, BYE"))
     }
+
+    @Test
+    fun `incoming waiting and switched-off responses build standard SIP status and Reason headers`() {
+        val session = com.example.sip.SipCallSession(
+            callId = "wait-off-call@amarip.net",
+            remoteUri = "sip:01700000000@amarip.net",
+            remoteNumber = "01700000000",
+            remoteDisplayName = "Caller",
+            direction = com.example.sip.SipCallDirection.INCOMING,
+            state = com.example.sip.SipCallState.INCOMING_RINGING,
+            localTag = "loc777",
+            inviteCSeq = 4,
+            inviteFromHeader = "<sip:01700000000@amarip.net>;tag=rem4",
+            inviteToHeader = "<sip:09649281739@amarip.net>",
+            inviteViaHeaders = listOf("SIP/2.0/UDP 103.170.231.10:5060;branch=z9hG4bKwait")
+        )
+        val waitingRaw = com.example.sip.SipEngine.buildSessionResponse(
+            call = session,
+            code = 182,
+            reason = "Queued",
+            extraHeaders = com.example.sip.SipEngine.ON_ANOTHER_CALL_REASON_HEADERS + listOf(
+                "Alert-Info" to "<urn:alert:service:call-waiting>"
+            )
+        )
+        assertTrue(waitingRaw.startsWith("SIP/2.0 182 Queued\r\n"))
+        assertTrue(waitingRaw.contains("Reason: SIP;cause=182;text=\"Currently on another call\""))
+        assertTrue(waitingRaw.contains("Alert-Info: <urn:alert:service:call-waiting>"))
+
+        val switchedOffRaw = com.example.sip.SipEngine.buildSessionResponse(
+            call = session,
+            code = 480,
+            reason = "Temporarily Unavailable",
+            extraHeaders = com.example.sip.SipEngine.SWITCHED_OFF_REASON_HEADERS
+        )
+        assertTrue(switchedOffRaw.startsWith("SIP/2.0 480 Temporarily Unavailable\r\n"))
+        assertTrue(switchedOffRaw.contains("Reason: Q.850;cause=20;text=\"Subscriber absent\""))
+        assertTrue(switchedOffRaw.contains("X-Asterisk-HangupCauseCode: 20"))
+    }
 }
