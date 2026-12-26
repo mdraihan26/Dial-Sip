@@ -69,11 +69,17 @@ import com.example.ui.theme.ThemeMode
 fun SettingsScreen(
     accountConfig: SipAccountConfig,
     registrationState: SipRegistrationState,
+    liveBalance: com.example.sip.LiveBalanceState,
+    recentCdrs: List<com.example.sip.CdrRecord>,
     networkTier: NetworkTier,
     preferences: AppPreferences,
     blockedCount: Int,
     onOpenSubScreen: (SubScreen) -> Unit,
     onOpenAddSipSheet: () -> Unit,
+    onRegister: () -> Unit,
+    onPing: () -> Unit,
+    onSync: () -> Unit,
+    onCall: (String) -> Unit,
     onDeleteAccount: () -> Unit,
     onSetCodecMode: (CodecMode) -> Unit,
     onSetLowDataMode: (Boolean) -> Unit,
@@ -81,8 +87,14 @@ fun SettingsScreen(
     onCheckForUpdates: () -> Unit,
     contentPadding: PaddingValues
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val activeCodecMode = codecModeOf(accountConfig)
     val hasAccount = accountConfig.username.isNotBlank() && accountConfig.domain.isNotBlank()
+    val openRecharge: () -> Unit = {
+        val dom = accountConfig.domain.trim().ifBlank { "amarip.net" }
+        val url = accountConfig.rechargeUrl.trim().ifBlank { "https://$dom/#recharge" }
+        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -95,23 +107,48 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
-                Text(
-                    text = "Profile",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Normal
-                )
-                Text(
-                    text = "SIP account & recharge",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Profile",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Normal
+                    )
+                    Text(
+                        text = "${if (hasAccount) "1/3" else "0/3"} SIP accounts • Switch anytime",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = onOpenAddSipSheet,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier.testTag("settings_header_add_sip_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add SIP Account", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 
         // Screenshot-matched Profile / SIP Account Card
-        item {
-            if (!hasAccount) {
+        if (!hasAccount) {
+            item {
                 Surface(
                     shape = RoundedCornerShape(26.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -175,94 +212,36 @@ fun SettingsScreen(
                         }
                     }
                 }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_account_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = accountConfig.displayName.ifBlank { accountConfig.domain },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    if (accountConfig.isActiveAccount) {
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = CallGreen.copy(alpha = 0.2f)
-                                        ) {
-                                            Text(
-                                                text = "Active",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = CallGreen,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "${accountConfig.username}@${accountConfig.effectiveHost}:${accountConfig.effectivePort}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            SipStatusPill(
-                                state = registrationState,
-                                onClick = { onOpenSubScreen(SubScreen.Diagnostics) }
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Transport: ${accountConfig.transport.sipValue} • Codec: ${activeCodecMode.label}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row {
-                                IconButton(
-                                    onClick = onOpenAddSipSheet,
-                                    modifier = Modifier.testTag("settings_edit_sip_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Edit SIP account",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                IconButton(
-                                    onClick = onDeleteAccount,
-                                    modifier = Modifier.testTag("settings_delete_sip_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Delete SIP account",
-                                        tint = CallRed
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+            }
+        } else {
+            item {
+                com.example.ui.components.AccountLiveBalanceCard(
+                    accountConfig = accountConfig,
+                    registrationState = registrationState,
+                    balance = liveBalance,
+                    cdrCount = recentCdrs.size,
+                    onRegister = onRegister,
+                    onPing = onPing,
+                    onTopUp = openRecharge,
+                    onEdit = onOpenAddSipSheet,
+                    onDelete = onDeleteAccount,
+                    onSync = onSync
+                )
+            }
+            item {
+                com.example.ui.components.RechargeBalanceCard(
+                    domain = accountConfig.domain.ifBlank { "amarip.net" },
+                    onRecharge = openRecharge
+                )
+            }
+            item {
+                com.example.ui.components.RecentCdrTableCard(
+                    domain = accountConfig.domain.ifBlank { "amarip.net" },
+                    currencySymbol = accountConfig.balanceCurrency.ifBlank { "৳" },
+                    cdrs = recentCdrs,
+                    onCall = onCall,
+                    onSync = onSync
+                )
             }
         }
 

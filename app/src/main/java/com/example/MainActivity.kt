@@ -8,7 +8,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -236,6 +239,7 @@ private fun DialSipRoot(
                 cdrError = cdrError,
                 onRegister = viewModel::reconnectNow,
                 onPing = viewModel::pingSipServer,
+                onSync = viewModel::syncBalanceCdrAndSip,
                 onEditAccount = viewModel::openAddSipSheet,
                 onDeleteAccount = viewModel::clearAccount,
                 onSaveApiConfig = viewModel::saveBillingApiConfig,
@@ -367,7 +371,7 @@ private fun DialSipRoot(
                             }
                         }
 
-                        // Branded header matching Dial Sip logo + Add SIP / Status pill
+                        // Branded header matching Dial Sip logo + Balance/Talk-Time pill + Status pill
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -380,8 +384,44 @@ private fun DialSipRoot(
                                 text = "Dial Sip",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (liveBalance.phase == com.example.sip.BalancePhase.LOADED && liveBalance.amountText.isNotBlank()) {
+                                val cur = liveBalance.currency.ifBlank { accountConfig.balanceCurrency.ifBlank { "৳" } }
+                                val est = com.example.data.BillingCdrClient.estimateTalkTime(liveBalance.amountText, accountConfig.ratePerMinute)
+                                    ?.removePrefix("≈ ")
+                                    ?: ""
+                                val pillText = if (est.isNotBlank()) "$cur${liveBalance.amountText} • $est" else "$cur${liveBalance.amountText}"
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = CallGreen.copy(alpha = 0.2f),
+                                    modifier = Modifier.padding(end = 6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(CallGreen)
+                                        )
+                                        Text(
+                                            text = pillText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = CallGreen,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
                             SipStatusPill(
                                 state = regState,
                                 onClick = {
@@ -483,6 +523,7 @@ private fun DialSipRoot(
                             onReportSpam = viewModel::reportSpam,
                             onRegister = viewModel::reconnectNow,
                             onPing = viewModel::pingSipServer,
+                            onSync = viewModel::syncBalanceCdrAndSip,
                             onEditAccount = viewModel::openAddSipSheet,
                             onDeleteAccount = viewModel::clearAccount,
                             onOpenBillingAndCdr = { viewModel.openSubScreen(SubScreen.BillingAndCdr) },
@@ -511,11 +552,17 @@ private fun DialSipRoot(
                         AppTab.SETTINGS -> SettingsScreen(
                             accountConfig = accountConfig,
                             registrationState = regState,
+                            liveBalance = liveBalance,
+                            recentCdrs = recentCdrs,
                             networkTier = networkTier,
                             preferences = prefs,
                             blockedCount = blocked.size,
                             onOpenSubScreen = viewModel::openSubScreen,
                             onOpenAddSipSheet = viewModel::openAddSipSheet,
+                            onRegister = viewModel::reconnectNow,
+                            onPing = viewModel::pingSipServer,
+                            onSync = viewModel::syncBalanceCdrAndSip,
+                            onCall = viewModel::placeCall,
                             onDeleteAccount = viewModel::clearAccount,
                             onSetCodecMode = viewModel::setCodecMode,
                             onSetLowDataMode = viewModel::setLowDataMode,

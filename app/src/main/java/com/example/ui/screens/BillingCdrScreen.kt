@@ -56,6 +56,7 @@ fun BillingCdrScreen(
     cdrError: String?,
     onRegister: () -> Unit,
     onPing: () -> Unit,
+    onSync: () -> Unit = onRegister,
     onEditAccount: () -> Unit,
     onDeleteAccount: () -> Unit,
     onSaveApiConfig: (balanceUrl: String, cdrUrl: String, rechargeUrl: String, currency: String, ratePerMin: Double) -> Unit,
@@ -121,7 +122,8 @@ fun BillingCdrScreen(
                     onPing = onPing,
                     onTopUp = openRecharge,
                     onEdit = { showApiForm = !showApiForm },
-                    onDelete = onDeleteAccount
+                    onDelete = onDeleteAccount,
+                    onSync = onSync
                 )
             }
 
@@ -143,7 +145,8 @@ fun BillingCdrScreen(
                     domain = accountConfig.domain.ifBlank { "amarip.net" },
                     currencySymbol = accountConfig.balanceCurrency.ifBlank { "৳" },
                     cdrs = cdrs,
-                    onCall = onCall
+                    onCall = onCall,
+                    onSync = onSync
                 )
             }
 

@@ -85,6 +85,7 @@ fun RecentsScreen(
     onReportSpam: (String, String) -> Unit,
     onRegister: () -> Unit,
     onPing: () -> Unit,
+    onSync: () -> Unit,
     onEditAccount: () -> Unit,
     onDeleteAccount: () -> Unit,
     onOpenBillingAndCdr: () -> Unit,
@@ -140,7 +141,7 @@ fun RecentsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Screenshot-matched automatic Live Balance card (NO manual refresh button!)
+        // Screenshot-matched automatic Live Balance card
         item {
             AccountLiveBalanceCard(
                 accountConfig = accountConfig,
@@ -151,7 +152,8 @@ fun RecentsScreen(
                 onPing = onPing,
                 onTopUp = openRecharge,
                 onEdit = onEditAccount,
-                onDelete = onDeleteAccount
+                onDelete = onDeleteAccount,
+                onSync = onSync
             )
         }
 
@@ -163,13 +165,14 @@ fun RecentsScreen(
             )
         }
 
-        // Screenshot-matched Recent CDR table card (auto-synced, paginated, NO manual refresh!)
+        // Screenshot-matched Recent CDR table card
         item {
             RecentCdrTableCard(
                 domain = accountConfig.domain.ifBlank { "amarip.net" },
                 currencySymbol = accountConfig.balanceCurrency.ifBlank { "৳" },
                 cdrs = filteredCdrs,
-                onCall = onCall
+                onCall = onCall,
+                onSync = onSync
             )
         }
 

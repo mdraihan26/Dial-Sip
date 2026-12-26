@@ -81,6 +81,7 @@ fun AccountLiveBalanceCard(
     onTopUp: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onSync: () -> Unit = onRegister,
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -190,28 +191,59 @@ fun AccountLiveBalanceCard(
                 BalancePhase.UNCONFIGURED -> "Not linked"
             }
             Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = balanceDisplay,
-                    fontSize = 34.sp,
-                    lineHeight = 38.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = when (balance.phase) {
-                        BalancePhase.ERROR -> CallRed
-                        BalancePhase.UNCONFIGURED -> mutedColor
-                        else -> emeraldText
-                    },
-                    modifier = Modifier.testTag("live_balance_amount_text")
-                )
-                if (balance.phase == BalancePhase.LOADED) {
-                    BillingCdrClient.estimateTalkTime(balance.amountText, accountConfig.ratePerMinute)?.let { est ->
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = balanceDisplay,
+                        fontSize = 34.sp,
+                        lineHeight = 38.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when (balance.phase) {
+                            BalancePhase.ERROR -> CallRed
+                            BalancePhase.UNCONFIGURED -> mutedColor
+                            else -> emeraldText
+                        },
+                        modifier = Modifier.testTag("live_balance_amount_text")
+                    )
+                    if (balance.phase == BalancePhase.LOADED) {
+                        BillingCdrClient.estimateTalkTime(balance.amountText, accountConfig.ratePerMinute)?.let { est ->
+                            Text(
+                                text = est,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                                color = if (isDark) Color(0xFFD6E4DC) else Color(0xFF284234),
+                                modifier = Modifier.padding(bottom = 5.dp)
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    onClick = onSync,
+                    shape = RoundedCornerShape(50),
+                    color = if (isDark) Color(0xFFCBEAD4) else Color(0xFF147A3C),
+                    modifier = Modifier.testTag("balance_sync_pill_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "Sync balance and CDR",
+                            tint = if (isDark) Color(0xFF0A2E1A) else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Text(
-                            text = est,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
-                            color = if (isDark) Color(0xFFD6E4DC) else Color(0xFF284234),
-                            modifier = Modifier.padding(bottom = 5.dp)
+                            text = "Sync",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDark) Color(0xFF0A2E1A) else Color.White
                         )
                     }
                 }
@@ -429,6 +461,7 @@ fun RecentCdrTableCard(
     currencySymbol: String,
     cdrs: List<CdrRecord>,
     onCall: (String) -> Unit,
+    onSync: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -456,7 +489,7 @@ fun RecentCdrTableCard(
             .testTag("recent_cdr_table_card")
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Header row (NO refresh button!)
+            // Header row with Sync button matching screenshot
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -473,7 +506,7 @@ fun RecentCdrTableCard(
                     }
                 }
                 Spacer(Modifier.width(12.dp))
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         text = "Recent CDR",
                         style = MaterialTheme.typography.titleMedium,
@@ -485,6 +518,26 @@ fun RecentCdrTableCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                Surface(
+                    onClick = onSync,
+                    shape = RoundedCornerShape(50),
+                    color = if (isDark) Color(0xFF1B3A2C) else Color(0xFFCDEBD6),
+                    modifier = Modifier.testTag("recent_cdr_sync_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = if (isDark) Color(0xFF1E9E52) else Color(0xFF147A3C), modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Sync",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDark) Color(0xFF1E9E52) else Color(0xFF147A3C)
+                        )
+                    }
                 }
             }
 
@@ -519,11 +572,15 @@ fun RecentCdrTableCard(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CdrHeaderCell("CALLER", 136.dp)
-                            CdrHeaderCell("CALLEE", 124.dp)
+                            CdrHeaderCell("DATE", 142.dp)
+                            CdrHeaderCell("CALLER", 132.dp)
+                            CdrHeaderCell("CALLEE", 122.dp)
                             CdrHeaderCell("DURATION", 78.dp)
                             CdrHeaderCell("COST", 80.dp)
                             CdrHeaderCell("STATUS", 106.dp)
+                        }
+                        val dateFormatter = remember {
+                            java.text.SimpleDateFormat("dd/MM/yyyy, HH:mm:ss", java.util.Locale.getDefault())
                         }
                         pageItems.forEachIndexed { idx, cdr ->
                             val rowBg = if (idx % 2 == 0) Color.Transparent else zebraBg
@@ -543,12 +600,19 @@ fun RecentCdrTableCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
+                                    text = dateFormatter.format(java.util.Date(cdr.timestampMs)),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                                    color = if (isDark) Color(0xFFD6E4DC) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    modifier = Modifier.width(142.dp)
+                                )
+                                Text(
                                     text = cdr.source,
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
                                     color = if (isDark) Color(0xFFE5EAE7) else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(136.dp)
+                                    modifier = Modifier.width(132.dp)
                                 )
                                 Text(
                                     text = cdr.destination,
@@ -556,7 +620,7 @@ fun RecentCdrTableCard(
                                     color = if (isDark) Color(0xFFE5EAE7) else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(124.dp)
+                                    modifier = Modifier.width(122.dp)
                                 )
                                 Text(
                                     text = formatDuration(cdr.billSec),

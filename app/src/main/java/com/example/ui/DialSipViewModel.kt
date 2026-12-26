@@ -315,7 +315,7 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
 
     private fun seedLocalBalanceIfPresent(config: SipAccountConfig) {
         val localBal = config.initialBalanceText.trim()
-        if (localBal.isNotEmpty() && !config.hasBalanceApi) {
+        if (localBal.isNotEmpty()) {
             _liveBalance.value = LiveBalanceState(
                 phase = BalancePhase.LOADED,
                 amountText = localBal,
@@ -326,7 +326,7 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshBalance() {
+    fun refreshBalance(silent: Boolean = true) {
         val cfg = app.accountConfig.value
         if (!cfg.hasBalanceApi) {
             if (cfg.initialBalanceText.isNotBlank()) {
@@ -340,8 +340,29 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
-            _liveBalance.value = _liveBalance.value.copy(phase = BalancePhase.LOADING, errorMessage = null)
-            _liveBalance.value = BillingCdrClient.fetchLiveBalance(cfg)
+            if (_liveBalance.value.phase != BalancePhase.LOADED) {
+                _liveBalance.value = _liveBalance.value.copy(phase = BalancePhase.LOADING, errorMessage = null)
+            }
+            val fetched = BillingCdrClient.fetchLiveBalance(cfg)
+            if (fetched.phase == BalancePhase.LOADED) {
+                _liveBalance.value = fetched
+            } else if (cfg.initialBalanceText.isNotBlank()) {
+                _liveBalance.value = LiveBalanceState(
+                    phase = BalancePhase.LOADED,
+                    amountText = cfg.initialBalanceText.trim(),
+                    currency = cfg.balanceCurrency.ifBlank { "৳" },
+                    updatedAtMs = System.currentTimeMillis(),
+                    sourceNote = fetched.errorMessage ?: "Local balance"
+                )
+                if (!silent && fetched.errorMessage != null) {
+                    _snackbarMessage.emit(fetched.errorMessage)
+                }
+            } else {
+                _liveBalance.value = fetched
+                if (!silent && fetched.errorMessage != null) {
+                    _snackbarMessage.emit(fetched.errorMessage)
+                }
+            }
         }
     }
 
@@ -358,7 +379,9 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
             BillingCdrClient.fetchRemoteCdrs(cfg)
                 .onSuccess { list ->
                     _remoteCdrs.value = list
-                    if (!silent) _snackbarMessage.emit("Loaded ${list.size} CDR records")
+                    if (!silent && list.isNotEmpty()) {
+                        _snackbarMessage.emit("Synced ${list.size} CDR records")
+                    }
                 }
                 .onFailure { err ->
                     _cdrError.value = err.message ?: "Failed to load remote CDR"
@@ -369,8 +392,15 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshBalanceAndCdr(silent: Boolean = false) {
-        refreshBalance()
+        refreshBalance(silent = silent)
         refreshCdrs(silent = silent)
+    }
+
+    fun syncBalanceCdrAndSip() {
+        refreshBalanceAndCdr(silent = false)
+        if (!app.sipEngine.registrationState.value.isOnline) {
+            reconnectNow()
+        }
     }
 
     fun saveBillingApiConfig(

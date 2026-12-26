@@ -7,6 +7,7 @@ import com.example.data.AppUpdateState
 import com.example.data.BillingCdrClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +37,11 @@ class ExampleRobolectricTest {
         assertNotNull(plainRes)
         assertEquals("19.75", plainRes!!.first)
         assertEquals("USD", plainRes.second)
+
+        val htmlPortal = BillingCdrClient.parseBalanceResponse(
+            """<!DOCTYPE html><html><head><meta name="viewport" content="initial-scale=1.0"></head><body>Welcome</body></html>"""
+        )
+        assertNull(htmlPortal)
     }
 
     @Test

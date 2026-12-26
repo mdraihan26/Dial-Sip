@@ -139,6 +139,17 @@ object BillingCdrClient {
             return amount.trim() to currency.trim()
         }
 
+        // Avoid matching random HTML meta/tag numbers when a web page URL is configured
+        val looksLikeHtml = body.startsWith("<") || body.contains("<html", ignoreCase = true) || body.contains("<!doctype", ignoreCase = true)
+        if (looksLikeHtml) {
+            val labeledHtml = Regex("(?i)(?:balance|credit|wallet)\\s*[:=]\\s*(?:<[^>]+>\\s*)*([A-Za-z$€£৳]{1,4})?\\s*(-?\\d+(?:[.,]\\d{1,4})?)").find(body)
+            if (labeledHtml != null && labeledHtml.groupValues[2].isNotEmpty()) {
+                val cur = labeledHtml.groupValues[1].ifBlank { fallbackCurrency }
+                return labeledHtml.groupValues[2] to cur
+            }
+            return null
+        }
+
         // Plain text response like "12.50" or "USD 12.50" or "120.00 BDT"
         val plainMatch = Regex("([A-Za-z$€£৳]{1,4})?\\s*(-?\\d+(?:[.,]\\d{1,4})?)\\s*([A-Za-z]{2,4})?").find(body)
         if (plainMatch != null && plainMatch.groupValues[2].isNotEmpty()) {
@@ -227,14 +238,7 @@ object BillingCdrClient {
         return (lower.startsWith("https://") || lower.startsWith("http://")) && url.length > 10
     }
 
-    private fun httpGet(urlString: String): Result<String> = runCatching {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/json, text/plain")
-        }
+    private fun configureTls(conn: HttpURLConnection) {
         if (conn is javax.net.ssl.HttpsURLConnection) {
             runCatching {
                 val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
@@ -247,6 +251,33 @@ object BillingCdrClient {
                 conn.sslSocketFactory = sc.socketFactory
                 conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
             }
+        }
+    }
+
+    private fun httpGet(urlString: String): Result<String> = runCatching {
+        var currentUrl = urlString
+        var redirects = 0
+        var conn: HttpURLConnection
+        while (true) {
+            conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/json, text/plain")
+                setRequestProperty("User-Agent", "DialSip-Android/1.1")
+            }
+            configureTls(conn)
+            val code = conn.responseCode
+            if (code in listOf(HttpURLConnection.HTTP_MOVED_TEMP, HttpURLConnection.HTTP_MOVED_PERM, HttpURLConnection.HTTP_SEE_OTHER, 307, 308)) {
+                val location = conn.getHeaderField("Location") ?: error("Redirect missing Location")
+                val nextUrl = URL(URL(currentUrl), location).toString()
+                conn.disconnect()
+                if (++redirects > 5) error("Too many redirects")
+                currentUrl = nextUrl
+                continue
+            }
+            break
         }
         try {
             val code = conn.responseCode
