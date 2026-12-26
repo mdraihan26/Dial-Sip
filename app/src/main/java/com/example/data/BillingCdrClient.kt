@@ -1,11 +1,16 @@
 package com.example.data
 
+import android.util.Base64
+import android.webkit.CookieManager
 import com.example.sip.BalancePhase
 import com.example.sip.CdrRecord
 import com.example.sip.LiveBalanceState
 import com.example.sip.SipAccountConfig
 import com.example.sip.SipLogger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,20 +21,20 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 /**
- * Real HTTP/HTTPS client for user-configured SIP provider Live Balance & CDR API endpoints.
- * Never invents URLs, credentials, or fake balances, and never logs passwords or query secrets.
+ * Fast HTTP/HTTPS + Cookie-aware client for user-configured SIP provider Live Balance & CDR endpoints.
  */
 object BillingCdrClient {
 
     suspend fun fetchLiveBalance(config: SipAccountConfig): LiveBalanceState = withContext(Dispatchers.IO) {
-        val template = config.balanceApiUrl.trim()
+        val normalized = PortalSyncHelper.normalizePortalUrls(config)
+        val template = normalized.balanceApiUrl.trim()
         if (template.isEmpty()) {
             return@withContext LiveBalanceState(
                 phase = BalancePhase.UNCONFIGURED,
                 sourceNote = "Add your amarip.net Balance API URL to show live credit"
             )
         }
-        val resolvedUrl = applyPlaceholders(template, config)
+        val resolvedUrl = applyPlaceholders(template, normalized)
         if (!isValidHttpUrl(resolvedUrl)) {
             return@withContext LiveBalanceState(
                 phase = BalancePhase.ERROR,
@@ -37,26 +42,47 @@ object BillingCdrClient {
             )
         }
 
-        val result = httpGet(resolvedUrl)
-        result.fold(
+        val authHeader = buildBasicAuthHeader(normalized)
+        val primary = httpGet(resolvedUrl, authHeader)
+        primary.fold(
             onSuccess = { body ->
-                val parsed = parseBalanceResponse(body, config.balanceCurrency)
+                val parsed = parseBalanceResponse(body, normalized.balanceCurrency)
                 if (parsed != null) {
                     SipLogger.info("BILLING", "Live balance refreshed successfully")
-                    LiveBalanceState(
+                    return@withContext LiveBalanceState(
                         phase = BalancePhase.LOADED,
                         amountText = parsed.first,
                         currency = parsed.second,
                         updatedAtMs = System.currentTimeMillis(),
-                        sourceNote = "Live from configured API"
-                    )
-                } else {
-                    SipLogger.warn("BILLING", "Unrecognized balance response format")
-                    LiveBalanceState(
-                        phase = BalancePhase.ERROR,
-                        errorMessage = "Could not parse balance from API response"
+                        sourceNote = "Synced from ${PortalSyncHelper.portalHostFromConfig(normalized)}"
                     )
                 }
+
+                // If primary returned an HTML SPA/portal page, probe same-origin JSON API routes in parallel
+                if (looksLikeHtml(body)) {
+                    val discovered = probeBalanceEndpointsInParallel(resolvedUrl, normalized, authHeader)
+                    if (discovered != null) {
+                        SipLogger.info("BILLING", "Live balance synced via portal API endpoint")
+                        return@withContext LiveBalanceState(
+                            phase = BalancePhase.LOADED,
+                            amountText = discovered.first,
+                            currency = discovered.second,
+                            updatedAtMs = System.currentTimeMillis(),
+                            sourceNote = "Synced from ${PortalSyncHelper.portalHostFromConfig(normalized)}"
+                        )
+                    }
+                    return@withContext LiveBalanceState(
+                        phase = BalancePhase.ERROR,
+                        errorMessage = "Portal sign-in needed to sync live balance",
+                        needsPortalAuth = true
+                    )
+                }
+
+                SipLogger.warn("BILLING", "Unrecognized balance response format")
+                LiveBalanceState(
+                    phase = BalancePhase.ERROR,
+                    errorMessage = "Could not parse balance from API response"
+                )
             },
             onFailure = { err ->
                 SipLogger.error("BILLING", "Balance fetch failed: ${err.message}")
@@ -69,20 +95,94 @@ object BillingCdrClient {
     }
 
     suspend fun fetchRemoteCdrs(config: SipAccountConfig): Result<List<CdrRecord>> = withContext(Dispatchers.IO) {
-        val template = config.cdrApiUrl.trim()
+        val normalized = PortalSyncHelper.normalizePortalUrls(config)
+        val template = normalized.cdrApiUrl.trim()
         if (template.isEmpty()) return@withContext Result.success(emptyList())
-        val resolvedUrl = applyPlaceholders(template, config)
+        val resolvedUrl = applyPlaceholders(template, normalized)
         if (!isValidHttpUrl(resolvedUrl)) {
             return@withContext Result.failure(IllegalArgumentException("CDR API URL must start with https:// or http://"))
         }
 
-        httpGet(resolvedUrl).mapCatching { body ->
-            val records = parseCdrJson(body, config.username.trim())
-            SipLogger.info("CDR", "Loaded ${records.size} remote CDR records")
-            records
-        }.onFailure { err ->
-            SipLogger.error("CDR", "Remote CDR fetch failed: ${err.message}")
-        }
+        val authHeader = buildBasicAuthHeader(normalized)
+        val res = httpGet(resolvedUrl, authHeader)
+        res.fold(
+            onSuccess = { body ->
+                val direct = parseCdrJson(body, normalized.username.trim())
+                if (direct.isNotEmpty()) {
+                    SipLogger.info("CDR", "Loaded ${direct.size} remote CDR records")
+                    return@withContext Result.success(direct)
+                }
+                if (looksLikeHtml(body)) {
+                    val discovered = probeCdrEndpointsInParallel(resolvedUrl, normalized, authHeader)
+                    if (discovered.isNotEmpty()) {
+                        SipLogger.info("CDR", "Loaded ${discovered.size} remote CDR records from portal API")
+                    }
+                    return@withContext Result.success(discovered)
+                }
+                Result.success(emptyList())
+            },
+            onFailure = { err ->
+                SipLogger.error("CDR", "Remote CDR fetch failed: ${err.message}")
+                Result.failure(err)
+            }
+        )
+    }
+
+    private suspend fun probeBalanceEndpointsInParallel(
+        baseUrl: String,
+        config: SipAccountConfig,
+        authHeader: String?
+    ): Pair<String, String>? = coroutineScope {
+        val origin = extractOrigin(baseUrl) ?: return@coroutineScope null
+        val u = URLEncoder.encode(config.username.trim(), "UTF-8")
+        val p = URLEncoder.encode(config.password, "UTF-8")
+        val candidates = listOf(
+            "$origin/api/balance",
+            "$origin/api/account",
+            "$origin/api/profile",
+            "$origin/api/user",
+            "$origin/api/sip/balance",
+            "$origin/api/balance?username=$u&password=$p"
+        )
+        candidates.map { candidate ->
+            async(Dispatchers.IO) {
+                httpGet(candidate, authHeader).getOrNull()?.let { body ->
+                    if (!looksLikeHtml(body)) parseBalanceResponse(body, config.balanceCurrency) else null
+                }
+            }
+        }.awaitAll().firstOrNull { it != null }
+    }
+
+    private suspend fun probeCdrEndpointsInParallel(
+        baseUrl: String,
+        config: SipAccountConfig,
+        authHeader: String?
+    ): List<CdrRecord> = coroutineScope {
+        val origin = extractOrigin(baseUrl) ?: return@coroutineScope emptyList()
+        val u = URLEncoder.encode(config.username.trim(), "UTF-8")
+        val p = URLEncoder.encode(config.password, "UTF-8")
+        val candidates = listOf(
+            "$origin/api/cdr",
+            "$origin/api/cdrs",
+            "$origin/api/calls",
+            "$origin/api/sip/cdr",
+            "$origin/api/cdr?username=$u&password=$p"
+        )
+        candidates.map { candidate ->
+            async(Dispatchers.IO) {
+                httpGet(candidate, authHeader).getOrNull()?.let { body ->
+                    if (!looksLikeHtml(body)) parseCdrJson(body, config.username.trim()) else emptyList()
+                }.orEmpty()
+            }
+        }.awaitAll().firstOrNull { it.isNotEmpty() }.orEmpty()
+    }
+
+    private fun extractOrigin(urlString: String): String? {
+        return runCatching {
+            val url = URL(urlString)
+            val portPart = if (url.port > 0 && url.port != url.defaultPort) ":${url.port}" else ""
+            "${url.protocol}://${url.host}$portPart"
+        }.getOrNull()
     }
 
     fun fromLocalCallLog(log: CallLogEntity, localUser: String): CdrRecord {
@@ -127,7 +227,10 @@ object BillingCdrClient {
         // JSON response check
         if (body.startsWith("{")) {
             val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
-            val targetObj = json.optJSONObject("data") ?: json
+            val targetObj = json.optJSONObject("data")
+                ?: json.optJSONObject("account")
+                ?: json.optJSONObject("user")
+                ?: json
             val amount = listOf("balance", "credit", "amount", "available_balance", "wallet")
                 .firstNotNullOfOrNull { key ->
                     if (targetObj.has(key) && !targetObj.isNull(key)) targetObj.optString(key).takeIf { it.isNotBlank() } else null
@@ -140,18 +243,21 @@ object BillingCdrClient {
         }
 
         // Avoid matching random HTML meta/tag numbers when a web page URL is configured
-        val looksLikeHtml = body.startsWith("<") || body.contains("<html", ignoreCase = true) || body.contains("<!doctype", ignoreCase = true)
-        if (looksLikeHtml) {
-            val labeledHtml = Regex("(?i)(?:balance|credit|wallet)\\s*[:=]\\s*(?:<[^>]+>\\s*)*([A-Za-z$€£৳]{1,4})?\\s*(-?\\d+(?:[.,]\\d{1,4})?)").find(body)
+        if (looksLikeHtml(body)) {
+            val labeledHtml = Regex("""(?i)(?:balance|credit|wallet)\s*[:=]\s*(?:<[^>]+>\s*)*([A-Za-z$€£৳]{1,4})?\s*(-?\d+(?:[.,]\d{1,4})?)""").find(body)
             if (labeledHtml != null && labeledHtml.groupValues[2].isNotEmpty()) {
                 val cur = labeledHtml.groupValues[1].ifBlank { fallbackCurrency }
                 return labeledHtml.groupValues[2] to cur
+            }
+            val jsonSnippet = Regex(""""(?:balance|credit|available_balance)"\s*:\s*"?(-?\d+(?:[.,]\d{1,4})?)"?""").find(body)
+            if (jsonSnippet != null && jsonSnippet.groupValues[1].isNotEmpty()) {
+                return jsonSnippet.groupValues[1] to fallbackCurrency
             }
             return null
         }
 
         // Plain text response like "12.50" or "USD 12.50" or "120.00 BDT"
-        val plainMatch = Regex("([A-Za-z$€£৳]{1,4})?\\s*(-?\\d+(?:[.,]\\d{1,4})?)\\s*([A-Za-z]{2,4})?").find(body)
+        val plainMatch = Regex("""([A-Za-z$€£৳]{1,4})?\s*(-?\d+(?:[.,]\d{1,4})?)\s*([A-Za-z]{2,4})?""").find(body)
         if (plainMatch != null && plainMatch.groupValues[2].isNotEmpty()) {
             val num = plainMatch.groupValues[2]
             val cur = plainMatch.groupValues[1].ifBlank { plainMatch.groupValues[3] }.ifBlank { fallbackCurrency }
@@ -163,9 +269,9 @@ object BillingCdrClient {
     fun parseCdrJson(rawBody: String, localUser: String): List<CdrRecord> {
         val trimmed = rawBody.trim()
         val array: JSONArray = when {
-            trimmed.startsWith("[") -> JSONArray(trimmed)
+            trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrNull() ?: return emptyList()
             trimmed.startsWith("{") -> {
-                val obj = JSONObject(trimmed)
+                val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return emptyList()
                 obj.optJSONArray("cdrs")
                     ?: obj.optJSONArray("cdr")
                     ?: obj.optJSONArray("records")
@@ -181,6 +287,7 @@ object BillingCdrClient {
             val item = array.optJSONObject(i) ?: continue
             val src = firstNonBlank(item, "src", "caller", "from", "source")
             val dst = firstNonBlank(item, "dst", "callee", "to", "destination", "number")
+            if (src.isEmpty() && dst.isEmpty()) continue
             val callId = firstNonBlank(item, "call_id", "callid", "uniqueid", "id").ifBlank { "cdr_$i" }
             val duration = item.optInt("duration", item.optInt("total_sec", 0))
             val billSec = item.optInt("billsec", item.optInt("bill_sec", duration))
@@ -221,6 +328,12 @@ object BillingCdrClient {
         return out.sortedByDescending { it.timestampMs }
     }
 
+    private fun looksLikeHtml(body: String): Boolean {
+        return body.startsWith("<") ||
+            body.contains("<html", ignoreCase = true) ||
+            body.contains("<!doctype", ignoreCase = true)
+    }
+
     private fun applyPlaceholders(template: String, config: SipAccountConfig): String {
         val u = URLEncoder.encode(config.username.trim(), "UTF-8")
         val p = URLEncoder.encode(config.password, "UTF-8")
@@ -233,41 +346,57 @@ object BillingCdrClient {
             .replace("{domain}", d)
     }
 
+    private fun buildBasicAuthHeader(config: SipAccountConfig): String? {
+        val user = config.username.trim()
+        val pass = config.password
+        if (user.isEmpty() || pass.isEmpty()) return null
+        val encoded = Base64.encodeToString("$user:$pass".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        return "Basic $encoded"
+    }
+
     private fun isValidHttpUrl(url: String): Boolean {
         val lower = url.lowercase()
         return (lower.startsWith("https://") || lower.startsWith("http://")) && url.length > 10
     }
 
-    private fun configureTls(conn: HttpURLConnection) {
-        if (conn is javax.net.ssl.HttpsURLConnection) {
-            runCatching {
-                val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
-                    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
-                    override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
-                    override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
-                })
-                val sc = javax.net.ssl.SSLContext.getInstance("TLS")
-                sc.init(null, trustAllCerts, java.security.SecureRandom())
-                conn.sslSocketFactory = sc.socketFactory
-                conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
-            }
+    private fun configureTlsIfRawIp(conn: HttpURLConnection, urlString: String) {
+        if (conn !is javax.net.ssl.HttpsURLConnection) return
+        val host = runCatching { URL(urlString).host }.getOrNull().orEmpty()
+        if (!PortalSyncHelper.isRawIpHost(host)) return
+        runCatching {
+            val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+                override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+            })
+            val sc = javax.net.ssl.SSLContext.getInstance("TLS")
+            sc.init(null, trustAllCerts, java.security.SecureRandom())
+            conn.sslSocketFactory = sc.socketFactory
+            conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
         }
     }
 
-    private fun httpGet(urlString: String): Result<String> = runCatching {
+    private fun httpGet(urlString: String, authHeader: String? = null): Result<String> = runCatching {
         var currentUrl = urlString
         var redirects = 0
         var conn: HttpURLConnection
         while (true) {
+            val cookie = runCatching { CookieManager.getInstance().getCookie(currentUrl) }.getOrNull()
             conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 10_000
+                connectTimeout = 5_000
+                readTimeout = 5_000
                 instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/json, text/plain")
+                setRequestProperty("Accept", "application/json, text/plain, text/html")
                 setRequestProperty("User-Agent", "DialSip-Android/1.1")
+                if (!cookie.isNullOrBlank()) {
+                    setRequestProperty("Cookie", cookie)
+                }
+                if (!authHeader.isNullOrBlank()) {
+                    setRequestProperty("Authorization", authHeader)
+                }
             }
-            configureTls(conn)
+            configureTlsIfRawIp(conn, currentUrl)
             val code = conn.responseCode
             if (code in listOf(HttpURLConnection.HTTP_MOVED_TEMP, HttpURLConnection.HTTP_MOVED_PERM, HttpURLConnection.HTTP_SEE_OTHER, 307, 308)) {
                 val location = conn.getHeaderField("Location") ?: error("Redirect missing Location")

@@ -61,28 +61,30 @@ fun BillingCdrScreen(
     onDeleteAccount: () -> Unit,
     onSaveApiConfig: (balanceUrl: String, cdrUrl: String, rechargeUrl: String, currency: String, ratePerMin: Double) -> Unit,
     onCall: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isSyncing: Boolean = false
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+    val normalized = remember(accountConfig) { com.example.data.PortalSyncHelper.normalizePortalUrls(accountConfig) }
+    val portalHost = com.example.data.PortalSyncHelper.portalHostFromConfig(normalized)
 
-    var showApiForm by remember { mutableStateOf(!accountConfig.hasBalanceApi && !accountConfig.hasCdrApi) }
-    var balanceUrl by remember(accountConfig) { mutableStateOf(accountConfig.balanceApiUrl.ifBlank { "https://${accountConfig.domain.ifBlank { "amarip.net" }}" }) }
-    var cdrUrl by remember(accountConfig) { mutableStateOf(accountConfig.cdrApiUrl.ifBlank { "https://${accountConfig.domain.ifBlank { "amarip.net" }}" }) }
-    var rechargeUrl by remember(accountConfig) { mutableStateOf(accountConfig.rechargeUrl.ifBlank { "https://${accountConfig.domain.ifBlank { "amarip.net" }}/#recharge" }) }
-    var currency by remember(accountConfig) { mutableStateOf(accountConfig.balanceCurrency.ifBlank { "৳" }) }
-    var rateText by remember(accountConfig) { mutableStateOf(accountConfig.ratePerMinute.toString()) }
+    var showApiForm by remember { mutableStateOf(!normalized.hasBalanceApi && !normalized.hasCdrApi) }
+    var balanceUrl by remember(normalized) { mutableStateOf(normalized.balanceApiUrl) }
+    var cdrUrl by remember(normalized) { mutableStateOf(normalized.cdrApiUrl) }
+    var rechargeUrl by remember(normalized) { mutableStateOf(normalized.rechargeUrl) }
+    var currency by remember(normalized) { mutableStateOf(normalized.balanceCurrency.ifBlank { "৳" }) }
+    var rateText by remember(normalized) { mutableStateOf(normalized.ratePerMinute.toString()) }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(2000L)
-        val dom = accountConfig.domain.ifBlank { "amarip.net" }
-        if (balanceUrl.isBlank()) balanceUrl = "https://$dom"
-        if (cdrUrl.isBlank()) cdrUrl = "https://$dom"
-        if (rechargeUrl.isBlank()) rechargeUrl = "https://$dom/#recharge"
+        if (balanceUrl.isBlank()) balanceUrl = com.example.data.PortalSyncHelper.defaultPortalBaseUrl(normalized)
+        if (cdrUrl.isBlank()) cdrUrl = com.example.data.PortalSyncHelper.defaultPortalBaseUrl(normalized)
+        if (rechargeUrl.isBlank()) rechargeUrl = com.example.data.PortalSyncHelper.defaultRechargeUrl(normalized)
     }
 
     val openRecharge: () -> Unit = {
-        val url = accountConfig.rechargeUrl.trim()
+        val url = normalized.rechargeUrl.trim()
         if (url.startsWith("https://") || url.startsWith("http://")) {
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
         } else {
@@ -114,7 +116,7 @@ fun BillingCdrScreen(
         ) {
             item {
                 AccountLiveBalanceCard(
-                    accountConfig = accountConfig,
+                    accountConfig = normalized,
                     registrationState = registrationState,
                     balance = liveBalance,
                     cdrCount = cdrs.size,
@@ -123,13 +125,14 @@ fun BillingCdrScreen(
                     onTopUp = openRecharge,
                     onEdit = { showApiForm = !showApiForm },
                     onDelete = onDeleteAccount,
-                    onSync = onSync
+                    onSync = onSync,
+                    isSyncing = isSyncing
                 )
             }
 
             item {
                 RechargeBalanceCard(
-                    domain = accountConfig.domain.ifBlank { "amarip.net" },
+                    domain = portalHost,
                     onRecharge = openRecharge
                 )
             }
@@ -142,11 +145,12 @@ fun BillingCdrScreen(
 
             item {
                 RecentCdrTableCard(
-                    domain = accountConfig.domain.ifBlank { "amarip.net" },
-                    currencySymbol = accountConfig.balanceCurrency.ifBlank { "৳" },
+                    domain = portalHost,
+                    currencySymbol = normalized.balanceCurrency.ifBlank { "৳" },
                     cdrs = cdrs,
                     onCall = onCall,
-                    onSync = onSync
+                    onSync = onSync,
+                    isSyncing = isSyncing
                 )
             }
 

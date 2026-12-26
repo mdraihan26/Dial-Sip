@@ -96,4 +96,45 @@ class ExampleRobolectricTest {
         val same = AppUpdateChecker.parseLatestReleaseJson(json, currentVersion = "1.2.0")
         assertTrue(same is AppUpdateState.UpToDate)
     }
+
+    @Test
+    fun `PortalSyncHelper migrates raw SIP IP URLs to amarip_net`() {
+        assertEquals("amarip.net", com.example.data.PortalSyncHelper.defaultPortalHost("103.170.231.10"))
+        assertEquals("amarip.net", com.example.data.PortalSyncHelper.defaultPortalHost("sip.amarip.net"))
+
+        val legacy = com.example.sip.SipAccountConfig(
+            username = "09649281739",
+            domain = "103.170.231.10",
+            balanceApiUrl = "https://103.170.231.10",
+            cdrApiUrl = "https://103.170.231.10",
+            rechargeUrl = "https://103.170.231.10/#recharge"
+        )
+        val migrated = com.example.data.PortalSyncHelper.normalizePortalUrls(legacy)
+        assertEquals("https://amarip.net", migrated.balanceApiUrl)
+        assertEquals("https://amarip.net", migrated.cdrApiUrl)
+        assertEquals("https://amarip.net/#recharge", migrated.rechargeUrl)
+        assertEquals("amarip.net", com.example.data.PortalSyncHelper.portalHostFromConfig(migrated))
+    }
+
+    @Test
+    fun `PortalSyncHelper parses WebView bridge payload with balance and CDR rows`() {
+        val bridgeJson = """
+            {
+              "apiPayloads": [],
+              "bodyText": "Bangla Call Active ৳19.57 ≈ 65 min 14 sec",
+              "tableRows": [
+                ["DATE", "CALLER", "CALLEE", "DURATION", "COST", "STATUS"],
+                ["27/12/2026, 01:55:08", "+8801742685319", "09649281739", "00:15", "৳0.0750", "ANSWERED"]
+              ],
+              "hasPasswordField": false
+            }
+        """.trimIndent()
+        val snap = com.example.data.PortalSyncHelper.parsePortalBridgePayload(bridgeJson, localUser = "09649281739")
+        assertEquals("19.57", snap.balanceAmount)
+        assertEquals("৳", snap.currency)
+        assertEquals(1, snap.cdrs.size)
+        assertEquals("+8801742685319", snap.cdrs[0].source)
+        assertEquals(15, snap.cdrs[0].billSec)
+        assertEquals("ANSWERED", snap.cdrs[0].disposition)
+    }
 }

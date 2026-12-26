@@ -74,6 +74,8 @@ import com.example.ui.SubScreen
 import com.example.ui.components.AddSipAccountSheet
 import com.example.ui.components.DialSipLogo
 import com.example.ui.components.ForceUpdateDialog
+import com.example.ui.components.HeadlessPortalSyncHost
+import com.example.ui.components.PortalWebSyncDialog
 import com.example.ui.components.SipStatusPill
 import com.example.ui.screens.AppearanceAndSoundScreen
 import com.example.ui.screens.AudioAndCodecsScreen
@@ -140,6 +142,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.resumePendingInstallIfAllowed()
         viewModel.checkForAppUpdate(silent = true, minIntervalMs = 0L)
+        viewModel.refreshBalanceAndCdr(silent = true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -189,6 +192,9 @@ private fun DialSipRoot(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val showAddSipSheet by viewModel.showAddSipSheet.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val showPortalSyncDialog by viewModel.showPortalSyncDialog.collectAsStateWithLifecycle()
+    val headlessPortalSyncUrl by viewModel.headlessPortalSyncUrl.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -214,6 +220,27 @@ private fun DialSipRoot(
             initialConfig = accountConfig,
             onDismiss = viewModel::closeAddSipSheet,
             onSave = viewModel::saveAccountAndRegister
+        )
+    }
+
+    headlessPortalSyncUrl?.let { portalUrl ->
+        HeadlessPortalSyncHost(
+            isActive = !showPortalSyncDialog,
+            portalUrl = portalUrl,
+            localUser = accountConfig.username.trim(),
+            currency = accountConfig.balanceCurrency.ifBlank { "৳" },
+            onResult = { snap -> viewModel.onPortalSnapshotSynced(snap, fromDialog = false) },
+            onTimeout = viewModel::onHeadlessPortalTimeout
+        )
+    }
+
+    if (showPortalSyncDialog) {
+        PortalWebSyncDialog(
+            portalUrl = com.example.data.PortalSyncHelper.defaultPortalBaseUrl(accountConfig),
+            localUser = accountConfig.username.trim(),
+            currency = accountConfig.balanceCurrency.ifBlank { "৳" },
+            onSnapshotSynced = { snap -> viewModel.onPortalSnapshotSynced(snap, fromDialog = true) },
+            onDismiss = viewModel::closePortalSyncDialog
         )
     }
 
@@ -244,7 +271,8 @@ private fun DialSipRoot(
                 onDeleteAccount = viewModel::clearAccount,
                 onSaveApiConfig = viewModel::saveBillingApiConfig,
                 onCall = viewModel::placeCall,
-                onBack = viewModel::closeSubScreen
+                onBack = viewModel::closeSubScreen,
+                isSyncing = isSyncing
             )
             return
         }
@@ -527,6 +555,7 @@ private fun DialSipRoot(
                             onEditAccount = viewModel::openAddSipSheet,
                             onDeleteAccount = viewModel::clearAccount,
                             onOpenBillingAndCdr = { viewModel.openSubScreen(SubScreen.BillingAndCdr) },
+                            isSyncing = isSyncing,
                             contentPadding = innerPadding
                         )
                         AppTab.DIALPAD -> DialPadTabScreen(
@@ -568,6 +597,7 @@ private fun DialSipRoot(
                             onSetLowDataMode = viewModel::setLowDataMode,
                             onSetThemeMode = viewModel::setThemeMode,
                             onCheckForUpdates = { viewModel.checkForAppUpdate(silent = false) },
+                            isSyncing = isSyncing,
                             contentPadding = innerPadding
                         )
                     }

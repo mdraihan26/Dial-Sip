@@ -22,15 +22,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.NetworkCheck
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,6 +83,7 @@ fun AccountLiveBalanceCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onSync: () -> Unit = onRegister,
+    isSyncing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -182,13 +184,14 @@ fun AccountLiveBalanceCard(
 
             Spacer(Modifier.height(14.dp))
 
-            // Big Balance + Talk-time Estimate
+            val portalHost = com.example.data.PortalSyncHelper.portalHostFromConfig(accountConfig)
             val currencySymbol = balance.currency.ifBlank { accountConfig.balanceCurrency.ifBlank { "৳" } }
-            val balanceDisplay = when (balance.phase) {
-                BalancePhase.LOADED -> "$currencySymbol${balance.amountText}"
-                BalancePhase.LOADING -> "Syncing…"
-                BalancePhase.ERROR -> "Sync error"
-                BalancePhase.UNCONFIGURED -> "Not linked"
+            val balanceDisplay = when {
+                balance.phase == BalancePhase.LOADED -> "$currencySymbol${balance.amountText}"
+                balance.phase == BalancePhase.LOADING || isSyncing -> "Syncing…"
+                balance.needsPortalAuth -> "Sign in to sync"
+                balance.phase == BalancePhase.ERROR -> "Sync error"
+                else -> "Not linked"
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -201,13 +204,14 @@ fun AccountLiveBalanceCard(
                 ) {
                     Text(
                         text = balanceDisplay,
-                        fontSize = 34.sp,
-                        lineHeight = 38.sp,
+                        fontSize = if (balance.needsPortalAuth && balance.phase != BalancePhase.LOADED) 24.sp else 34.sp,
+                        lineHeight = if (balance.needsPortalAuth && balance.phase != BalancePhase.LOADED) 30.sp else 38.sp,
                         fontWeight = FontWeight.Bold,
-                        color = when (balance.phase) {
-                            BalancePhase.ERROR -> CallRed
-                            BalancePhase.UNCONFIGURED -> mutedColor
-                            else -> emeraldText
+                        color = when {
+                            balance.phase == BalancePhase.LOADED || balance.phase == BalancePhase.LOADING || isSyncing -> emeraldText
+                            balance.needsPortalAuth -> mutedColor
+                            balance.phase == BalancePhase.ERROR -> CallRed
+                            else -> mutedColor
                         },
                         modifier = Modifier.testTag("live_balance_amount_text")
                     )
@@ -233,14 +237,22 @@ fun AccountLiveBalanceCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = "Sync balance and CDR",
-                            tint = if (isDark) Color(0xFF0A2E1A) else Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        if (isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = if (isDark) Color(0xFF0A2E1A) else Color.White
+                            )
+                        } else {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Sync balance and CDR",
+                                tint = if (isDark) Color(0xFF0A2E1A) else Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         Text(
-                            text = "Sync",
+                            text = if (isSyncing) "Syncing" else "Sync",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isDark) Color(0xFF0A2E1A) else Color.White
@@ -267,19 +279,23 @@ fun AccountLiveBalanceCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = mutedColor
             )
+            val isRemoteSynced = balance.sourceNote.startsWith("Synced") || balance.sourceNote.startsWith("Live")
             val syncLine = when {
-                balance.phase == BalancePhase.LOADED && accountConfig.hasBalanceApi ->
-                    "Synced from ${accountConfig.domain} • $currencySymbol${balance.amountText} • $cdrCount CDR rows"
+                isSyncing -> "Auto-syncing from $portalHost…"
+                balance.phase == BalancePhase.LOADED && isRemoteSynced ->
+                    "Synced from $portalHost • $currencySymbol${balance.amountText} • $cdrCount CDR rows"
                 balance.phase == BalancePhase.LOADED ->
-                    "Local balance • $currencySymbol${balance.amountText} • $cdrCount CDR rows"
+                    "Local balance • $currencySymbol${balance.amountText} • $cdrCount CDR rows • Tap Sync for $portalHost"
+                balance.needsPortalAuth ->
+                    "Tap Sync to sign into $portalHost & enable auto-sync"
                 balance.errorMessage != null -> balance.errorMessage
-                !accountConfig.hasBalanceApi -> "Tap Edit or Top Up to link ${accountConfig.domain} live API"
-                else -> "Auto-syncing from ${accountConfig.domain}…"
+                !accountConfig.hasBalanceApi -> "Tap Edit or Sync to link $portalHost"
+                else -> "Auto-syncing from $portalHost…"
             }
             Text(
                 text = syncLine,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (balance.errorMessage != null) CallRed else mutedColor,
+                color = if (balance.errorMessage != null && !balance.needsPortalAuth && balance.phase == BalancePhase.ERROR) CallRed else mutedColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -462,6 +478,7 @@ fun RecentCdrTableCard(
     cdrs: List<CdrRecord>,
     onCall: (String) -> Unit,
     onSync: () -> Unit,
+    isSyncing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -498,7 +515,7 @@ fun RecentCdrTableCard(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            Icons.Rounded.ReceiptLong,
+                            Icons.AutoMirrored.Rounded.ReceiptLong,
                             contentDescription = null,
                             tint = iconFg,
                             modifier = Modifier.size(20.dp)
@@ -530,9 +547,17 @@ fun RecentCdrTableCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = if (isDark) Color(0xFF1E9E52) else Color(0xFF147A3C), modifier = Modifier.size(16.dp))
+                        if (isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = if (isDark) Color(0xFF1E9E52) else Color(0xFF147A3C)
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = if (isDark) Color(0xFF1E9E52) else Color(0xFF147A3C), modifier = Modifier.size(16.dp))
+                        }
                         Text(
-                            text = "Sync",
+                            text = if (isSyncing) "Syncing" else "Sync",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isDark) Color(0xFF1E9E52) else Color(0xFF147A3C)

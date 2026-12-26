@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CallLogEntity
+import com.example.data.PortalSyncHelper
 import com.example.sip.CdrRecord
 import com.example.sip.LiveBalanceState
 import com.example.sip.SipAccountConfig
@@ -62,7 +63,6 @@ import com.example.ui.CallHistoryFilter
 import com.example.ui.components.AccountLiveBalanceCard
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.RecentCdrTableCard
-import com.example.ui.components.RechargeBalanceCard
 import com.example.ui.components.formatCallTime
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.CallGreen
@@ -89,18 +89,19 @@ fun RecentsScreen(
     onEditAccount: () -> Unit,
     onDeleteAccount: () -> Unit,
     onOpenBillingAndCdr: () -> Unit,
+    isSyncing: Boolean = false,
     contentPadding: PaddingValues
 ) {
     val context = LocalContext.current
     var confirmClear by remember { mutableStateOf(false) }
+    val portalHost = PortalSyncHelper.portalHostFromConfig(accountConfig)
 
     val openRecharge: () -> Unit = {
-        val url = accountConfig.rechargeUrl.trim()
-        if (url.startsWith("https://") || url.startsWith("http://")) {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-        } else {
-            onOpenBillingAndCdr()
+        val url = accountConfig.rechargeUrl.trim().let {
+            if (it.isEmpty() || PortalSyncHelper.isIpBasedPortalUrl(it)) PortalSyncHelper.defaultRechargeUrl(accountConfig)
+            else it
         }
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
     val filtered = remember(callHistory, searchQuery, filter) {
@@ -141,7 +142,7 @@ fun RecentsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Screenshot-matched automatic Live Balance card
+        // Live Balance summary card
         item {
             AccountLiveBalanceCard(
                 accountConfig = accountConfig,
@@ -153,26 +154,20 @@ fun RecentsScreen(
                 onTopUp = openRecharge,
                 onEdit = onEditAccount,
                 onDelete = onDeleteAccount,
-                onSync = onSync
+                onSync = onSync,
+                isSyncing = isSyncing
             )
         }
 
-        // Screenshot-matched Recharge Balance bar
-        item {
-            RechargeBalanceCard(
-                domain = accountConfig.domain.ifBlank { "amarip.net" },
-                onRecharge = openRecharge
-            )
-        }
-
-        // Screenshot-matched Recent CDR table card
+        // Recent CDR table card (Recharge Balance lives exclusively in Settings)
         item {
             RecentCdrTableCard(
-                domain = accountConfig.domain.ifBlank { "amarip.net" },
+                domain = portalHost,
                 currencySymbol = accountConfig.balanceCurrency.ifBlank { "৳" },
                 cdrs = filteredCdrs,
                 onCall = onCall,
-                onSync = onSync
+                onSync = onSync,
+                isSyncing = isSyncing
             )
         }
 

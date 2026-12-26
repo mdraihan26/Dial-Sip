@@ -114,7 +114,8 @@ data class LiveBalanceState(
     val currency: String = "",
     val updatedAtMs: Long? = null,
     val sourceNote: String = "",
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val needsPortalAuth: Boolean = false
 )
 
 data class CdrRecord(

@@ -87,7 +87,7 @@ fun AddSipAccountSheet(
     }
     var codecMode by remember(initialConfig) { mutableStateOf(codecModeOf(initialConfig)) }
     var balanceText by remember(initialConfig) {
-        mutableStateOf(initialConfig.initialBalanceText.ifBlank { "0.00" })
+        mutableStateOf(initialConfig.initialBalanceText)
     }
     var rateText by remember(initialConfig) {
         mutableStateOf(String.format("%.2f", initialConfig.ratePerMinute.takeIf { it > 0 } ?: 0.30))

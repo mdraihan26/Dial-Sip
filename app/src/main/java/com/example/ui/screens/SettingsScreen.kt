@@ -85,14 +85,19 @@ fun SettingsScreen(
     onSetLowDataMode: (Boolean) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onCheckForUpdates: () -> Unit,
+    isSyncing: Boolean = false,
     contentPadding: PaddingValues
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val activeCodecMode = codecModeOf(accountConfig)
     val hasAccount = accountConfig.username.isNotBlank() && accountConfig.domain.isNotBlank()
+    val portalHost = com.example.data.PortalSyncHelper.portalHostFromConfig(accountConfig)
     val openRecharge: () -> Unit = {
-        val dom = accountConfig.domain.trim().ifBlank { "amarip.net" }
-        val url = accountConfig.rechargeUrl.trim().ifBlank { "https://$dom/#recharge" }
+        val url = accountConfig.rechargeUrl.trim().let {
+            if (it.isEmpty() || com.example.data.PortalSyncHelper.isIpBasedPortalUrl(it)) {
+                com.example.data.PortalSyncHelper.defaultRechargeUrl(accountConfig)
+            } else it
+        }
         runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
     }
 
@@ -225,22 +230,24 @@ fun SettingsScreen(
                     onTopUp = openRecharge,
                     onEdit = onOpenAddSipSheet,
                     onDelete = onDeleteAccount,
-                    onSync = onSync
+                    onSync = onSync,
+                    isSyncing = isSyncing
                 )
             }
             item {
                 com.example.ui.components.RechargeBalanceCard(
-                    domain = accountConfig.domain.ifBlank { "amarip.net" },
+                    domain = portalHost,
                     onRecharge = openRecharge
                 )
             }
             item {
                 com.example.ui.components.RecentCdrTableCard(
-                    domain = accountConfig.domain.ifBlank { "amarip.net" },
+                    domain = portalHost,
                     currencySymbol = accountConfig.balanceCurrency.ifBlank { "৳" },
                     cdrs = recentCdrs,
                     onCall = onCall,
-                    onSync = onSync
+                    onSync = onSync,
+                    isSyncing = isSyncing
                 )
             }
         }

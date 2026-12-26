@@ -13,6 +13,7 @@ import com.example.data.BillingCdrClient
 import com.example.data.BlockedNumberEntity
 import com.example.data.CallLogEntity
 import com.example.data.LocalContactEntity
+import com.example.data.PortalSyncHelper
 import com.example.data.SpamReportEntity
 import com.example.service.CallNotificationHelper
 import com.example.service.SimSlotInfo
@@ -39,6 +40,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -143,32 +146,69 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     private val _showAddSipSheet = MutableStateFlow(false)
     val showAddSipSheet: StateFlow<Boolean> = _showAddSipSheet.asStateFlow()
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _showPortalSyncDialog = MutableStateFlow(false)
+    val showPortalSyncDialog: StateFlow<Boolean> = _showPortalSyncDialog.asStateFlow()
+
+    private val _headlessPortalSyncUrl = MutableStateFlow<String?>(null)
+    val headlessPortalSyncUrl: StateFlow<String?> = _headlessPortalSyncUrl.asStateFlow()
+
     private var lastUpdateCheckMs: Long = 0L
+    private var lastHeadlessAttemptMs: Long = 0L
+    private var openDialogIfHeadlessNeedsLogin: Boolean = false
 
     init {
+        migrateLegacyPortalUrlsIfNeeded()
         seedLocalBalanceIfPresent(app.accountConfig.value)
         checkForAppUpdate(silent = true)
-        // Automatic Live Balance & CDR sync loop (every 30s)
+
+        // Immediate & periodic (15s) fast auto-sync loop
         viewModelScope.launch {
             while (true) {
-                if (app.accountConfig.value.hasBalanceApi || app.accountConfig.value.hasCdrApi) {
+                val cfg = app.accountConfig.value
+                if (cfg.isConfigured || cfg.hasBalanceApi || cfg.hasCdrApi) {
                     refreshBalanceAndCdr(silent = true)
                 }
-                kotlinx.coroutines.delay(30_000L)
+                kotlinx.coroutines.delay(15_000L)
             }
         }
+
+        // Auto-sync immediately when SIP transitions to Online
+        viewModelScope.launch {
+            registrationState
+                .map { it.isOnline }
+                .distinctUntilChanged()
+                .collect { online ->
+                    if (online) {
+                        refreshBalanceAndCdr(silent = true)
+                    }
+                }
+        }
+
         viewModelScope.launch {
             app.sipEngine.events.collect { event ->
                 when (event) {
                     is CallEvent.ToastMessage -> _snackbarMessage.emit(event.message)
                     is CallEvent.CallEnded -> {
-                        if (app.accountConfig.value.hasBalanceApi || app.accountConfig.value.hasCdrApi) {
+                        if (app.accountConfig.value.isConfigured || app.accountConfig.value.hasBalanceApi || app.accountConfig.value.hasCdrApi) {
                             refreshBalanceAndCdr(silent = true)
                         }
                     }
                     else -> Unit
                 }
             }
+        }
+    }
+
+    private fun migrateLegacyPortalUrlsIfNeeded() {
+        val current = app.accountConfig.value
+        if (!current.isConfigured && !current.hasBalanceApi && !current.hasCdrApi) return
+        val normalized = PortalSyncHelper.normalizePortalUrls(current)
+        if (normalized != current) {
+            app.credentialStore.saveAccount(normalized)
+            app.updateAccountConfigInMemory(normalized)
         }
     }
 
@@ -315,7 +355,8 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
 
     private fun seedLocalBalanceIfPresent(config: SipAccountConfig) {
         val localBal = config.initialBalanceText.trim()
-        if (localBal.isNotEmpty()) {
+        val numeric = localBal.replace(",", "").toDoubleOrNull()
+        if (localBal.isNotEmpty() && numeric != null && (numeric > 0.0 || !config.hasBalanceApi)) {
             _liveBalance.value = LiveBalanceState(
                 phase = BalancePhase.LOADED,
                 amountText = localBal,
@@ -327,37 +368,75 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshBalance(silent: Boolean = true) {
-        val cfg = app.accountConfig.value
-        if (!cfg.hasBalanceApi) {
+        val rawCfg = app.accountConfig.value
+        val cfg = PortalSyncHelper.normalizePortalUrls(rawCfg)
+        if (!cfg.hasBalanceApi && !cfg.isConfigured) {
             if (cfg.initialBalanceText.isNotBlank()) {
                 seedLocalBalanceIfPresent(cfg)
             } else {
                 _liveBalance.value = LiveBalanceState(
                     phase = BalancePhase.UNCONFIGURED,
-                    sourceNote = "Add your Balance API URL or local balance in Account settings"
+                    sourceNote = "Add your amarip.net account to show live credit"
                 )
             }
             return
         }
         viewModelScope.launch {
+            _isSyncing.value = true
             if (_liveBalance.value.phase != BalancePhase.LOADED) {
                 _liveBalance.value = _liveBalance.value.copy(phase = BalancePhase.LOADING, errorMessage = null)
             }
             val fetched = BillingCdrClient.fetchLiveBalance(cfg)
             if (fetched.phase == BalancePhase.LOADED) {
                 _liveBalance.value = fetched
+                _isSyncing.value = false
+            } else if (fetched.needsPortalAuth) {
+                // Attempt fast silent WebView/cookie extraction if portal is an SPA
+                val now = System.currentTimeMillis()
+                val portalUrl = PortalSyncHelper.defaultPortalBaseUrl(cfg)
+                if (!silent) {
+                    openDialogIfHeadlessNeedsLogin = true
+                    _headlessPortalSyncUrl.value = portalUrl
+                } else if (_headlessPortalSyncUrl.value == null && now - lastHeadlessAttemptMs > 20_000L) {
+                    lastHeadlessAttemptMs = now
+                    openDialogIfHeadlessNeedsLogin = false
+                    _headlessPortalSyncUrl.value = portalUrl
+                } else {
+                    _isSyncing.value = false
+                }
+                if (_liveBalance.value.phase != BalancePhase.LOADED) {
+                    val localBal = cfg.initialBalanceText.trim()
+                    val num = localBal.replace(",", "").toDoubleOrNull()
+                    if (localBal.isNotEmpty() && num != null && num > 0.0) {
+                        _liveBalance.value = LiveBalanceState(
+                            phase = BalancePhase.LOADED,
+                            amountText = localBal,
+                            currency = cfg.balanceCurrency.ifBlank { "৳" },
+                            updatedAtMs = System.currentTimeMillis(),
+                            sourceNote = "Local balance",
+                            needsPortalAuth = true
+                        )
+                    } else {
+                        _liveBalance.value = fetched
+                    }
+                }
             } else if (cfg.initialBalanceText.isNotBlank()) {
-                _liveBalance.value = LiveBalanceState(
-                    phase = BalancePhase.LOADED,
-                    amountText = cfg.initialBalanceText.trim(),
-                    currency = cfg.balanceCurrency.ifBlank { "৳" },
-                    updatedAtMs = System.currentTimeMillis(),
-                    sourceNote = fetched.errorMessage ?: "Local balance"
-                )
-                if (!silent && fetched.errorMessage != null) {
-                    _snackbarMessage.emit(fetched.errorMessage)
+                _isSyncing.value = false
+                val localBal = cfg.initialBalanceText.trim()
+                val num = localBal.replace(",", "").toDoubleOrNull()
+                if (num != null && num > 0.0) {
+                    _liveBalance.value = LiveBalanceState(
+                        phase = BalancePhase.LOADED,
+                        amountText = localBal,
+                        currency = cfg.balanceCurrency.ifBlank { "৳" },
+                        updatedAtMs = System.currentTimeMillis(),
+                        sourceNote = "Local balance"
+                    )
+                } else {
+                    _liveBalance.value = fetched
                 }
             } else {
+                _isSyncing.value = false
                 _liveBalance.value = fetched
                 if (!silent && fetched.errorMessage != null) {
                     _snackbarMessage.emit(fetched.errorMessage)
@@ -367,8 +446,8 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshCdrs(silent: Boolean = false) {
-        val cfg = app.accountConfig.value
-        if (!cfg.hasCdrApi) {
+        val cfg = PortalSyncHelper.normalizePortalUrls(app.accountConfig.value)
+        if (!cfg.hasCdrApi && !cfg.isConfigured) {
             _remoteCdrs.value = emptyList()
             _cdrError.value = null
             return
@@ -378,14 +457,17 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
             _cdrError.value = null
             BillingCdrClient.fetchRemoteCdrs(cfg)
                 .onSuccess { list ->
-                    _remoteCdrs.value = list
-                    if (!silent && list.isNotEmpty()) {
-                        _snackbarMessage.emit("Synced ${list.size} CDR records")
+                    if (list.isNotEmpty()) {
+                        _remoteCdrs.value = list
+                        if (!silent) {
+                            _snackbarMessage.emit("Synced ${list.size} CDR records")
+                        }
                     }
                 }
                 .onFailure { err ->
-                    _cdrError.value = err.message ?: "Failed to load remote CDR"
-                    if (!silent) _snackbarMessage.emit(err.message ?: "Failed to load remote CDR")
+                    if (!silent) {
+                        _cdrError.value = err.message ?: "Failed to load remote CDR"
+                    }
                 }
             _cdrLoading.value = false
         }
@@ -401,6 +483,57 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
         if (!app.sipEngine.registrationState.value.isOnline) {
             reconnectNow()
         }
+    }
+
+    fun onPortalSnapshotSynced(snapshot: PortalSyncHelper.PortalSnapshot, fromDialog: Boolean) {
+        _headlessPortalSyncUrl.value = null
+        _isSyncing.value = false
+        val cfg = PortalSyncHelper.normalizePortalUrls(app.accountConfig.value)
+        val portalHost = PortalSyncHelper.portalHostFromConfig(cfg)
+
+        if (snapshot.balanceAmount != null) {
+            _liveBalance.value = LiveBalanceState(
+                phase = BalancePhase.LOADED,
+                amountText = snapshot.balanceAmount,
+                currency = snapshot.currency.ifBlank { cfg.balanceCurrency.ifBlank { "৳" } },
+                updatedAtMs = System.currentTimeMillis(),
+                sourceNote = "Synced from $portalHost",
+                needsPortalAuth = false
+            )
+            // Persist synced balance as fallback so next launch starts warm
+            val updatedCfg = cfg.copy(initialBalanceText = snapshot.balanceAmount)
+            app.credentialStore.saveAccount(updatedCfg)
+            app.updateAccountConfigInMemory(updatedCfg)
+        }
+        if (snapshot.cdrs.isNotEmpty()) {
+            _remoteCdrs.value = snapshot.cdrs
+        }
+        if (fromDialog && snapshot.balanceAmount != null) {
+            viewModelScope.launch {
+                _snackbarMessage.emit("Synced ${snapshot.currency}${snapshot.balanceAmount} from $portalHost")
+            }
+        } else if (!fromDialog && snapshot.needsLogin && openDialogIfHeadlessNeedsLogin) {
+            openDialogIfHeadlessNeedsLogin = false
+            _showPortalSyncDialog.value = true
+        }
+    }
+
+    fun onHeadlessPortalTimeout() {
+        _headlessPortalSyncUrl.value = null
+        _isSyncing.value = false
+        if (openDialogIfHeadlessNeedsLogin) {
+            openDialogIfHeadlessNeedsLogin = false
+            _showPortalSyncDialog.value = true
+        }
+    }
+
+    fun openPortalSyncDialog() {
+        _showPortalSyncDialog.value = true
+    }
+
+    fun closePortalSyncDialog() {
+        _showPortalSyncDialog.value = false
+        _isSyncing.value = false
     }
 
     fun saveBillingApiConfig(
@@ -436,12 +569,7 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveAccountAndRegister(config: SipAccountConfig) {
         _showAddSipSheet.value = false
-        val domain = config.domain.trim().ifBlank { "amarip.net" }
-        val updated = config.copy(
-            rechargeUrl = config.rechargeUrl.trim().ifBlank { "https://$domain/#recharge" },
-            balanceApiUrl = config.balanceApiUrl.trim().ifBlank { "https://$domain" },
-            cdrApiUrl = config.cdrApiUrl.trim().ifBlank { "https://$domain" }
-        )
+        val updated = PortalSyncHelper.normalizePortalUrls(config)
         app.saveAccountAndConnect(updated)
         seedLocalBalanceIfPresent(updated)
         refreshBalanceAndCdr(silent = true)
