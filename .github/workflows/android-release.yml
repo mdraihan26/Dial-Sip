@@ -1,0 +1,147 @@
+name: Android APK Build & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Optional custom release version (e.g. 1.2.0). Leave empty for auto version."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Setup Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Compute release version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION_NAME="${GITHUB_REF#refs/tags/v}"
+          elif [[ -n "${INPUT_VERSION_NAME}" ]]; then
+            VERSION_NAME="${INPUT_VERSION_NAME#v}"
+          else
+            VERSION_NAME="1.1.${GITHUB_RUN_NUMBER}"
+          fi
+          VERSION_CODE=$((GITHUB_RUN_NUMBER + 1))
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building Dial Sip v${VERSION_NAME} (versionCode=${VERSION_CODE})"
+
+      - name: Prepare signing keystore
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -f debug.keystore.base64 ]]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
+
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$STORE_PASSWORD" && -n "$KEY_PASSWORD" ]]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "build_type=release" >> "$GITHUB_OUTPUT"
+            echo "signing_label=Signed Release APK" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Release signing secrets (ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set. Building debug-signed APK using debug.keystore.base64."
+            echo "build_type=debug" >> "$GITHUB_OUTPUT"
+            echo "signing_label=Debug-Signed APK (configure release secrets for store signing)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Android APK
+        shell: bash
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ "${{ steps.signing.outputs.build_type }}" == "release" ]]; then
+            ./gradlew :app:assembleRelease \
+              -PversionCode="${{ steps.version.outputs.code }}" \
+              -PversionName="${{ steps.version.outputs.name }}" \
+              --stacktrace
+          else
+            ./gradlew :app:assembleDebug \
+              -PversionCode="${{ steps.version.outputs.code }}" \
+              -PversionName="${{ steps.version.outputs.name }}" \
+              --stacktrace
+          fi
+
+      - name: Package versioned APK
+        shell: bash
+        run: |
+          mkdir -p release-apk
+          if [[ "${{ steps.signing.outputs.build_type }}" == "release" ]]; then
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          DEST_APK="release-apk/DialSip-v${{ steps.version.outputs.name }}.apk"
+          cp "$SRC_APK" "$DEST_APK"
+          ls -lh "$DEST_APK"
+          echo "apk_path=$DEST_APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DialSip-v${{ steps.version.outputs.name }}
+          path: ${{ env.apk_path }}
+          retention-days: 30
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Dial Sip ${{ steps.version.outputs.tag }}
+          body: |
+            Automated build for **Dial Sip** `${{ steps.version.outputs.tag }}`
+            - **Version Code:** `${{ steps.version.outputs.code }}`
+            - **Build Type:** ${{ steps.signing.outputs.signing_label }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            ${{ env.apk_path }}
