@@ -325,7 +325,8 @@ private fun DialSipRoot(
             localPassword = accountConfig.password,
             currency = accountConfig.balanceCurrency.ifBlank { "৳" },
             onResult = { snap -> viewModel.onPortalSnapshotSynced(snap, fromDialog = false) },
-            onTimeout = viewModel::onHeadlessPortalTimeout
+            onTimeout = viewModel::onHeadlessPortalTimeout,
+            onRendererCrash = viewModel::onHeadlessRendererCrash
         )
     }
 

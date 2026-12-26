@@ -4,13 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.RequiresApi
@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,15 +60,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private fun safelyDisposeWebView(view: WebView?) {
+private class SafeDisposalWebViewClient : WebViewClient() {
+    @RequiresApi(Build.VERSION_CODES.O)
+    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+        (view?.parent as? ViewGroup)?.removeView(view)
+        return true
+    }
+}
+
+private fun safelyDisposeWebView(view: WebView?, alreadyGone: Boolean = false) {
     if (view == null) return
     runCatching {
         view.stopLoading()
         view.removeJavascriptInterface("DialSipPortalBridge")
         view.webChromeClient = null
-        view.webViewClient = WebViewClient()
+        // Keep a client that handles onRenderProcessGone safely during teardown
+        view.webViewClient = SafeDisposalWebViewClient()
         (view.parent as? ViewGroup)?.removeView(view)
-        view.destroy()
+        if (!alreadyGone) {
+            view.onPause()
+            view.loadUrl("about:blank")
+            view.clearHistory()
+            view.postDelayed({ runCatching { view.destroy() } }, 150L)
+        } else {
+            view.destroy()
+        }
     }
 }
 
@@ -83,6 +100,8 @@ fun PortalWebSyncDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val currentOnSnapshot by rememberUpdatedState(onSnapshotSynced)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     var progress by remember { mutableIntStateOf(15) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var syncedOnce by remember { mutableStateOf(false) }
@@ -104,19 +123,19 @@ fun PortalWebSyncDialog(
                 if (!syncedOnce && !isRechargeMode) {
                     syncedOnce = true
                     scope.launch(Dispatchers.Main) {
-                        onSnapshotSynced(snap)
+                        currentOnSnapshot(snap)
                         delay(350L)
-                        onDismiss()
+                        currentOnDismiss()
                     }
                 } else {
-                    scope.launch(Dispatchers.Main) { onSnapshotSynced(snap) }
+                    scope.launch(Dispatchers.Main) { currentOnSnapshot(snap) }
                 }
             }
         }
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { currentOnDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -164,7 +183,7 @@ fun PortalWebSyncDialog(
                         Spacer(Modifier.size(4.dp))
                         Text("Sync Now")
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("portal_sync_close_button")) {
+                    IconButton(onClick = { currentOnDismiss() }, modifier = Modifier.testTag("portal_sync_close_button")) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close portal")
                     }
                 }
@@ -179,6 +198,9 @@ fun PortalWebSyncDialog(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             webViewRef = this
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                            }
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
@@ -187,6 +209,7 @@ fun PortalWebSyncDialog(
                             settings.databaseEnabled = true
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             addJavascriptInterface(PortalBridge(handleSnapshot), "DialSipPortalBridge")
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -233,9 +256,9 @@ fun PortalWebSyncDialog(
                                     detail: RenderProcessGoneDetail?
                                 ): Boolean {
                                     disposed = true
-                                    safelyDisposeWebView(view)
+                                    safelyDisposeWebView(view, alreadyGone = true)
                                     webViewRef = null
-                                    scope.launch(Dispatchers.Main) { onDismiss() }
+                                    scope.launch(Dispatchers.Main) { currentOnDismiss() }
                                     return true
                                 }
                             }
@@ -244,7 +267,7 @@ fun PortalWebSyncDialog(
                     },
                     onRelease = { view ->
                         disposed = true
-                        safelyDisposeWebView(view)
+                        safelyDisposeWebView(view, alreadyGone = false)
                         if (webViewRef === view) webViewRef = null
                     }
                 )
@@ -266,9 +289,14 @@ fun HeadlessPortalSyncHost(
     localPassword: String = "",
     currency: String,
     onResult: (PortalSyncHelper.PortalSnapshot) -> Unit,
-    onTimeout: () -> Unit
+    onTimeout: () -> Unit,
+    onRendererCrash: () -> Unit = onTimeout
 ) {
     if (!isActive) return
+
+    val currentOnResult by rememberUpdatedState(onResult)
+    val currentOnTimeout by rememberUpdatedState(onTimeout)
+    val currentOnRendererCrash by rememberUpdatedState(onRendererCrash)
 
     var resolved by remember(portalUrl) { mutableStateOf(false) }
     var disposed by remember(portalUrl) { mutableStateOf(false) }
@@ -282,23 +310,27 @@ fun HeadlessPortalSyncHost(
         delay(10_000L)
         if (!resolved && !disposed) {
             resolved = true
-            onTimeout()
+            currentOnTimeout()
         }
     }
 
-    Box(modifier = Modifier.size(1.dp).alpha(0f)) {
+    Box(modifier = Modifier.size(1.dp).alpha(0.01f)) {
         AndroidView(
             modifier = Modifier.size(1.dp),
             factory = { ctx ->
                 WebView(ctx).apply {
                     webViewRef = this
-                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        // Keep renderer process from being waived/killed while host box is minimal
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    }
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(this, true)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.databaseEnabled = true
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     addJavascriptInterface(
                         PortalBridge { payload ->
                             if (resolved || disposed) return@PortalBridge
@@ -310,7 +342,7 @@ fun HeadlessPortalSyncHost(
                             if (snap.balanceAmount != null || snap.cdrs.isNotEmpty()) {
                                 resolved = true
                                 runCatching { cm.flush() }
-                                scope.launch(Dispatchers.Main) { onResult(snap) }
+                                scope.launch(Dispatchers.Main) { currentOnResult(snap) }
                             }
                         },
                         "DialSipPortalBridge"
@@ -343,11 +375,11 @@ fun HeadlessPortalSyncHost(
                             detail: RenderProcessGoneDetail?
                         ): Boolean {
                             disposed = true
-                            safelyDisposeWebView(view)
+                            safelyDisposeWebView(view, alreadyGone = true)
                             if (webViewRef === view) webViewRef = null
                             if (!resolved) {
                                 resolved = true
-                                scope.launch(Dispatchers.Main) { onTimeout() }
+                                scope.launch(Dispatchers.Main) { currentOnRendererCrash() }
                             }
                             return true
                         }
@@ -357,7 +389,7 @@ fun HeadlessPortalSyncHost(
             },
             onRelease = { view ->
                 disposed = true
-                safelyDisposeWebView(view)
+                safelyDisposeWebView(view, alreadyGone = false)
                 if (webViewRef === view) webViewRef = null
             }
         )

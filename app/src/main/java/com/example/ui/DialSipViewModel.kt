@@ -185,6 +185,8 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
 
     private var lastUpdateCheckMs: Long = 0L
     private var lastHeadlessAttemptMs: Long = 0L
+    private var headlessCooldownUntilMs: Long = 0L
+    private var headlessDisabledDueToCrash: Boolean = false
     private var openDialogIfHeadlessNeedsLogin: Boolean = false
 
     init {
@@ -425,8 +427,13 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
                 // Always sync silently in background headless WebView using saved credentials — never pop up a login page
                 val now = System.currentTimeMillis()
                 val portalUrl = PortalSyncHelper.defaultPortalBaseUrl(cfg)
+                val hasCredentials = cfg.username.isNotBlank() && cfg.password.isNotEmpty()
                 openDialogIfHeadlessNeedsLogin = false
-                if (_headlessPortalSyncUrl.value == null && (!silent || now - lastHeadlessAttemptMs > 12_000L)) {
+                if (!headlessDisabledDueToCrash && hasCredentials &&
+                    _headlessPortalSyncUrl.value == null &&
+                    now >= headlessCooldownUntilMs &&
+                    (!silent || now - lastHeadlessAttemptMs > 60_000L)
+                ) {
                     lastHeadlessAttemptMs = now
                     _headlessPortalSyncUrl.value = portalUrl
                 } else {
@@ -538,6 +545,15 @@ class DialSipViewModel(application: Application) : AndroidViewModel(application)
     fun onHeadlessPortalTimeout() {
         _headlessPortalSyncUrl.value = null
         _isSyncing.value = false
+        headlessCooldownUntilMs = System.currentTimeMillis() + 90_000L
+        openDialogIfHeadlessNeedsLogin = false
+    }
+
+    fun onHeadlessRendererCrash() {
+        _headlessPortalSyncUrl.value = null
+        _isSyncing.value = false
+        headlessDisabledDueToCrash = true
+        headlessCooldownUntilMs = Long.MAX_VALUE
         openDialogIfHeadlessNeedsLogin = false
     }
 

@@ -71,9 +71,24 @@ object BillingCdrClient {
                             sourceNote = "Synced from ${PortalSyncHelper.portalHostFromConfig(normalized)}"
                         )
                     }
+                    if (normalized.username.isNotBlank() && normalized.password.isNotEmpty() &&
+                        tryDirectPortalLogin(resolvedUrl, normalized)
+                    ) {
+                        val afterLogin = probeBalanceEndpointsInParallel(resolvedUrl, normalized, authHeader)
+                        if (afterLogin != null) {
+                            SipLogger.info("BILLING", "Live balance synced after HTTP portal login")
+                            return@withContext LiveBalanceState(
+                                phase = BalancePhase.LOADED,
+                                amountText = afterLogin.first,
+                                currency = afterLogin.second,
+                                updatedAtMs = System.currentTimeMillis(),
+                                sourceNote = "Synced from ${PortalSyncHelper.portalHostFromConfig(normalized)}"
+                            )
+                        }
+                    }
                     return@withContext LiveBalanceState(
                         phase = BalancePhase.ERROR,
-                        errorMessage = "Portal sign-in needed to sync live balance",
+                        errorMessage = "Portal sync in progress",
                         needsPortalAuth = true
                     )
                 }
@@ -126,6 +141,65 @@ object BillingCdrClient {
                 Result.failure(err)
             }
         )
+    }
+
+    private fun tryDirectPortalLogin(baseUrl: String, config: SipAccountConfig): Boolean {
+        val origin = extractOrigin(baseUrl) ?: return false
+        val user = config.username.trim()
+        val pass = config.password
+        if (user.isEmpty() || pass.isEmpty()) return false
+
+        val jsonPayload = JSONObject().apply {
+            put("username", user)
+            put("password", pass)
+        }.toString()
+
+        val loginEndpoints = listOf(
+            "$origin/api/login",
+            "$origin/api/auth/login",
+            "$origin/api/user/login"
+        )
+        for (endpoint in loginEndpoints) {
+            val ok = httpPostJson(endpoint, jsonPayload)
+            if (ok) return true
+        }
+        return false
+    }
+
+    private fun httpPostJson(urlString: String, jsonBody: String): Boolean {
+        return runCatching {
+            val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 4_000
+                readTimeout = 4_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json, text/plain")
+                setRequestProperty("User-Agent", "DialSip-Android/1.1")
+                cm?.getCookie(urlString)?.takeIf { it.isNotBlank() }?.let {
+                    setRequestProperty("Cookie", it)
+                }
+            }
+            configureTlsIfRawIp(conn, urlString)
+            try {
+                conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val setCookies = conn.headerFields["Set-Cookie"].orEmpty() +
+                    conn.headerFields["set-cookie"].orEmpty()
+                if (cm != null && setCookies.isNotEmpty()) {
+                    setCookies.forEach { cookie ->
+                        runCatching { cm.setCookie(urlString, cookie) }
+                    }
+                    runCatching { cm.flush() }
+                }
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                code in 200..299 && (setCookies.isNotEmpty() || resp.contains("token", ignoreCase = true) || resp.contains("success", ignoreCase = true))
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
     }
 
     private suspend fun probeBalanceEndpointsInParallel(
